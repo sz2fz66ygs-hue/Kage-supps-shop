@@ -3544,10 +3544,17 @@ window.applyCodeNow = async function() {
   if (msg) msg.textContent = "Checking…";
   if (!raw) { if (msg) msg.textContent = "Enter a code."; return; }
   if (raw.startsWith("SC")) {
-    const hidden = document.getElementById("storeCreditCode");
-    if (hidden) hidden.value = raw;
-    if (typeof applyStoreCredit === "function") applyStoreCredit();
-    else if (msg) msg.textContent = "Reload the shop and try again.";
+    try {
+      const id = getTelegramIdentity();
+      const res = await fetch("/api/store-credit-code/" + encodeURIComponent(raw) + "?telegramId=" + encodeURIComponent(id.id || "") + "&username=" + encodeURIComponent(id.username || ""));
+      const data = await res.json();
+      if (!res.ok) { if (msg) msg.textContent = data.error || "Code not found."; return; }
+      appliedStoreCredit = { code: data.code, balancePence: Number(data.balancePence) };
+      appliedCode = null;
+      appliedStorewideCode = null;
+      if (msg) msg.textContent = "Applied: " + money(data.balancePence) + " off.";
+      renderBasket();
+    } catch (e) { if (msg) msg.textContent = "Error: " + e.message; }
     return;
   }
   if (msg) msg.textContent = "Applied.";
