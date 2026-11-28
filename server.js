@@ -4463,10 +4463,10 @@ app.post(
 
       const promo = getStorewidePromo();
       if (!validAffiliate && isStorewidePromoLive(promo)) {
-        storewideDiscountPence = storewideDiscountForSubtotal(
-          Math.max(0, subtotalPence - promotionDiscountPence),
-          promo
-        );
+        const promoIds = new Set(promotionResult.applied.flatMap(p => p.productIds || []));
+        const promoTotal = lineItems.filter(i => promoIds.has(Number(i.id))).reduce((s, i) => s + i.pricePence * i.quantity, 0);
+        const nonPromoTotal = subtotalPence - promoTotal;
+        storewideDiscountPence = Math.round(promoTotal * 0.05 + nonPromoTotal * 0.10);
         appliedStorewideCode = promo.code;
       } else if (storewideCode) {
         const code = normaliseCode(storewideCode);
