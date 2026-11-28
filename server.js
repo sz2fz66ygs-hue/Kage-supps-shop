@@ -8370,6 +8370,7 @@ The review has been removed.`,
         return safeSendMessage(chatId, "💳 STORE CREDIT", {
           reply_markup: {
             inline_keyboard: [
+              [{ text: "👁 View all", callback_data: "admin_credit_view" }],
               [{ text: "➕ Add credit", callback_data: "admin_add_credit" }],
               [{ text: "➖ Remove credit", callback_data: "admin_remove_credit" }],
               [{ text: "⬅️ Admin Dashboard", callback_data: "admin_dashboard" }]
