@@ -4586,7 +4586,8 @@ app.post(
         }
       }
 
-      if (subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - storeCreditPence < minPence) {
+      const afterAll = subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - storeCreditPence;
+      if (storeCreditPence <= 0 && afterAll < minPence) {
         return res.status(400).json({ error: `Minimum order is £${settings.minOrder || 50} after discounts.` });
       }
       const productsAfterDiscount =
