@@ -1318,6 +1318,7 @@ function renderBasket() {
   }
 
   const affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
+  if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "AUTO10", discountPercent: 10 };
   const storewideDiscount = appliedStoreCredit ? 0 : storewideDiscountForSubtotal(afterPromotion);
 
   const totalSavings =
