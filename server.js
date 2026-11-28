@@ -4132,7 +4132,11 @@ app.get("/api/store-credit-code/:code", (req, res) => {
     if (record.used) return res.status(400).json({ error: "This code has already been used." });
     const ownerId = String(record.owner || "").replace(/^@/, "");
     const reqId = String(req.query.telegramId || "");
-    if (reqId && ownerId && reqId !== ownerId) return res.status(403).json({ error: "This code belongs to another account." });
+    const reqUser = String(req.query.username || "").replace(/^@/, "").toLowerCase();
+    const ownerUser = String(record.owner || "").replace(/^@/, "").toLowerCase();
+    const idMatch = reqId && ownerId && reqId === ownerId;
+    const userMatch = reqUser && ownerUser && reqUser === ownerUser;
+    if (reqId && ownerId && !idMatch && !userMatch) return res.status(403).json({ error: "This code belongs to another account." });
     return res.json({ code, balancePence: Number(record.balancePence || 0) });
   } catch { return res.status(400).json({ error: "Could not check code." }); }
 });
