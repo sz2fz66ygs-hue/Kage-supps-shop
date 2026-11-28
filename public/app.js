@@ -1322,7 +1322,9 @@ function renderBasket() {
 
   const affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
   if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
-  const storewideDiscount = appliedStoreCredit ? 0 : storewideDiscountForSubtotal(afterPromotion);
+  const promoItemTotal = appliedStoreCredit ? 0 : lineItems.filter(item => promotionResult.applied.some(p => (p.productIds||[]).includes(item.id))).reduce((s, i) => s + i.pricePence * i.quantity, 0);
+  const nonPromoTotal = subtotal - promoItemTotal;
+  const storewideDiscount = appliedStoreCredit ? 0 : Math.round(promoItemTotal * 0.05 + nonPromoTotal * 0.10);
 
   const totalSavings =
     promotionDiscount +
