@@ -8372,7 +8372,10 @@ The review has been removed.`,
         const codes = [...referralEarnings.entries()].filter(([, c]) => c.oneTime && !c.used && c.balancePence > 0);
         const lines = [];
         for (const row of rows) {
-          const handle = [...orders.values()].find(o => String(o.telegramId) === String(row.telegram_id))?.telegramUsername || row.telegram_id;
+          const fromOrder = [...orders.values()].find(o => String(o.telegramId) === String(row.telegram_id));
+          const fromHandle = db.prepare("SELECT handle FROM user_handles WHERE telegram_id = ?").get(row.telegram_id);
+          const fromCustomer = db.prepare("SELECT name, telegram FROM customers WHERE telegram LIKE ?").get("%" + row.telegram_id + "%");
+          const handle = fromOrder?.telegramUsername || (fromHandle?.handle ? "@" + fromHandle.handle : "") || fromCustomer?.telegram || fromCustomer?.name || row.telegram_id;
           const their = codes.filter(([, c]) => String(c.owner||"").replace(/^@/,"") === String(row.telegram_id)).map(([code]) => code).join(", ");
           lines.push(handle + ": " + money(row.balance_pence) + (their ? "\n  Code: " + their : ""));
         }
