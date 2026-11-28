@@ -918,10 +918,13 @@ function calculatePromotionDiscount(lineItems, promotions) {
 
   for (const promo of active) {
     const eligibleIds = new Set((promo.productIds || []).map(Number));
+    const promoCats = new Set((promo.categories || []).map(c => String(c).toLowerCase()));
     const units = [];
 
     for (const item of lineItems) {
-      if (!eligibleIds.has(Number(item.id))) continue;
+      const product = products.find(p => Number(p.id) === Number(item.id));
+      const inCat = promoCats.size && product && promoCats.has(String(product.category||"").toLowerCase());
+      if (!eligibleIds.has(Number(item.id)) && !inCat) continue;
       const qty = Number(item.quantity || 0);
       const price = Number(item.pricePence || 0);
       for (let i = 0; i < qty; i += 1) {
