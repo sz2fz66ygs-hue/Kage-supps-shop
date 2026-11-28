@@ -964,7 +964,8 @@ function calculatePromotionDiscount(lineItems, promotions) {
       applied.push({
         id: promo.id,
         name: promo.name,
-        discountPence: discount
+        discountPence: discount,
+        productIds: [...eligibleIds]
       });
     }
   }
