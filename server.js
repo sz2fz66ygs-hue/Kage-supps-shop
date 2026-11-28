@@ -8405,8 +8405,10 @@ The review has been removed.`,
           const ownerName = ownerOrder?.telegramUsername || (ownerHandle?.username ? "@" + ownerHandle.username : "") || ownerId;
           lines.push("Code " + code + ": " + money(c.balancePence) + " (" + ownerName + ")");
         }
+        const buttons = codes.map(([code]) => [{ text: "🗑 Remove " + code, callback_data: "admin_credit_remove:" + code }]);
+        buttons.push([{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]);
         return safeSendMessage(chatId, "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now."), {
-          reply_markup: { inline_keyboard: [[{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] }
+          reply_markup: { inline_keyboard: buttons }
         });
         } catch (e) { return safeSendMessage(chatId, "Could not load store credit: " + e.message); }
       }
