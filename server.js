@@ -8365,6 +8365,27 @@ The review has been removed.`,
         pendingOrderLimit.set(chatId, true);
         return safeSendMessage(chatId, "🚫 ORDER LIMIT\n\nOne per line. A category sets every product in it.\n\nPharma 2\n301 5\n\n0 removes the limit. /admin to cancel.");
       }
+      
+      if (data === "admin_credit_view") {
+        if (!isAdmin(q.from?.id)) return;
+        const rows = db.prepare("SELECT telegram_id, balance_pence FROM customer_credit WHERE balance_pence > 0").all();
+        const codes = [...referralEarnings.entries()].filter(([, c]) => c.oneTime && !c.used && c.balancePence > 0);
+        const lines = [];
+        for (const row of rows) {
+          const handle = [...orders.values()].find(o => String(o.telegramId) === String(row.telegram_id))?.telegramUsername || row.telegram_id;
+          const their = codes.filter(([, c]) => String(c.owner||"").replace(/^@/,"") === String(row.telegram_id)).map(([code]) => code).join(", ");
+          lines.push(handle + ": " + money(row.balance_pence) + (their ? "\n  Code: " + their : ""));
+        }
+        for (const [code, c] of codes) {
+          const ownerId = String(c.owner||"").replace(/^@/,"");
+          if (rows.find(r => String(r.telegram_id) === ownerId)) continue;
+          lines.push("Code " + code + ": " + money(c.balancePence) + " (owner " + ownerId + ")");
+        }
+        return safeSendMessage(chatId, "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now."), {
+          reply_markup: { inline_keyboard: [[{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] }
+        });
+      }
+
       if (data === "admin_credit_home") {
         if (!isAdmin(q.from?.id)) return;
         return safeSendMessage(chatId, "💳 STORE CREDIT", {
