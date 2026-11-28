@@ -4464,8 +4464,8 @@ app.post(
 
       const promo = getStorewidePromo();
       if (!validAffiliate && isStorewidePromoLive(promo)) {
-        const promoIds = new Set(promotionResult.applied.flatMap(p => p.productIds || []));
-        const promoTotal = lineItems.filter(i => promoIds.has(Number(i.id))).reduce((s, i) => s + i.pricePence * i.quantity, 0);
+        const promoIds = new Set((promotionResult?.applied || []).flatMap(p => p.productIds || []));
+        const promoTotal = lineItems.filter(i => promoIds.has(Number(i.id))).reduce((s, i) => s + (i.pricePence || 0) * (i.quantity || 0), 0);
         const promoAfter = Math.max(0, promoTotal - promotionDiscountPence);
         const nonPromoTotal = subtotalPence - promoTotal;
         storewideDiscountPence = Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10);
