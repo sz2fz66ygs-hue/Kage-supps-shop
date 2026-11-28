@@ -8383,7 +8383,10 @@ The review has been removed.`,
         for (const [code, c] of codes) {
           const ownerId = String(c.owner||"").replace(/^@/,"");
           if (rows.find(r => String(r.telegram_id) === ownerId)) continue;
-          lines.push("Code " + code + ": " + money(c.balancePence) + " (owner " + ownerId + ")");
+          const ownerOrder = [...orders.values()].find(o => String(o.telegramId) === ownerId);
+          const ownerHandle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ?").get(ownerId);
+          const ownerName = ownerOrder?.telegramUsername || (ownerHandle?.username ? "@" + ownerHandle.username : "") || ownerId;
+          lines.push("Code " + code + ": " + money(c.balancePence) + " (" + ownerName + ")");
         }
         return safeSendMessage(chatId, "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now."), {
           reply_markup: { inline_keyboard: [[{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] }
