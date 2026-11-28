@@ -1348,7 +1348,7 @@ function renderBasket() {
     if (pill) pill.classList.toggle("has-items", basketCount() > 0);
   }
   const minimum = 5000;
-  const showMin = basketCount() > 0 && totalBeforeShipping < minimum;
+  const showMin = !appliedStoreCredit && basketCount() > 0 && totalBeforeShipping < minimum;
   const percent = Math.min(100, Math.round((totalBeforeShipping / minimum) * 100));
   const short = Math.max(0, minimum - totalBeforeShipping);
 
