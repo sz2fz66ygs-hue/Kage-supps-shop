@@ -4457,8 +4457,14 @@ app.post(
       let storewideDiscountPence = 0;
       let appliedStorewideCode = null;
 
-      if (storewideCode) {
-        const promo = getStorewidePromo();
+      const promo = getStorewidePromo();
+      if (!validAffiliate && isStorewidePromoLive(promo)) {
+        storewideDiscountPence = storewideDiscountForSubtotal(
+          Math.max(0, subtotalPence - promotionDiscountPence),
+          promo
+        );
+        appliedStorewideCode = promo.code;
+      } else if (storewideCode) {
         const code = normaliseCode(storewideCode);
         if (code === promo.code && isStorewidePromoLive(promo)) {
           storewideDiscountPence = storewideDiscountForSubtotal(
