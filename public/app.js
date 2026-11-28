@@ -1322,32 +1322,21 @@ function renderBasket() {
 
   const affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
   if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
-  const promoItemTotal = appliedStoreCredit ? 0 : lineItems.filter(item => promotionResult.applied.some(p => (p.productIds||[]).includes(item.id))).reduce((s, i) => s + i.pricePence * i.quantity, 0);
+  const promoIds = new Set(promotionResult.applied.flatMap(p => p.productIds || []));
+  const promoItemTotal = appliedStoreCredit ? 0 : lineItems.filter(item => promoIds.has(item.id)).reduce((s, i) => s + i.pricePence * i.quantity, 0);
   const promoAfter = Math.max(0, promoItemTotal - promotionDiscount);
-  const nonPromoTotal = subtotal - promoItemTotal;
+  const nonPromoTotal = Math.max(0, subtotal - promoItemTotal);
   const storewideDiscount = appliedStoreCredit ? 0 : Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10);
 
-  const totalSavings =
-    promotionDiscount +
-    affiliateDiscount +
-    storewideDiscount +
-    spendThresholdDiscount;
-
+  const totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
   const afterCodes = Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount);
-  const fullPriceBase = subtotal;
-  const codeCredit = storeCreditForRemaining(fullPriceBase);
-  const personalCredit = Math.min(Math.max(0, personalCreditPence), Math.max(0, fullPriceBase - codeCredit));
+  const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal) : 0;
+  const personalCredit = appliedStoreCredit ? 0 : Math.min(personalCreditPence, afterCodes);
   const credit = codeCredit + personalCredit;
 
-  const totalBeforeShipping =
-    Math.max(
-      0,
-      afterPromotion -
-      affiliateDiscount -
-      storewideDiscount -
-      spendThresholdDiscount -
-      credit
-    );
+  const totalBeforeShipping = appliedStoreCredit
+    ? Math.max(0, subtotal - credit)
+    : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount);
 
   if (
     cartCount
