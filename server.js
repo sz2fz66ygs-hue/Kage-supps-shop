@@ -1068,7 +1068,7 @@ function getLiveProducts() {
       pricePence: getEffectivePricePence(product, promotionsApi.getPriceOverride),
       siteName: siteName(product),
       priceOverridden: promotionsApi.getPriceOverride(product.id) !== null,
-      maxPerOrder: Number(db.prepare("SELECT max_qty FROM product_limits WHERE product_id = ?").get(product.id)?.max_qty || 0)
+      maxPerOrder: 0
     };
   });
 }
@@ -4290,10 +4290,7 @@ app.post(
         const liveStock =
           getLiveStock(id);
 
-        const maxPerOrder = Number(db.prepare("SELECT max_qty FROM product_limits WHERE product_id = ?").get(id)?.max_qty || 0);
-        if (maxPerOrder > 0 && quantity > maxPerOrder) {
-          return res.status(400).json({ error: `${product.name} is limited to ${maxPerOrder} per order.` });
-        }
+        // Order limits disabled — stock is the only cap
 
         if (
           liveStock !== null &&
