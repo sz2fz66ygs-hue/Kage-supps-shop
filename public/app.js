@@ -565,7 +565,7 @@ function shopCard(p) {
                   type="button"
                   ${
                     qty >=
-                    Math.min(stock, Number(p.maxPerOrder || 0) || stock)
+                    stock
                       ? "disabled"
                       : ""
                   }
@@ -850,7 +850,7 @@ function renderProducts() {
               0;
 
             const maxPerOrder = Number(product.maxPerOrder || 0);
-            const cap = maxPerOrder > 0 ? Math.min(stock, maxPerOrder) : stock;
+            const cap = stock;
             const next =
               Math.max(
                 0,
