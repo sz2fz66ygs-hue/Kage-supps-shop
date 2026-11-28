@@ -1318,7 +1318,7 @@ function renderBasket() {
   }
 
   const affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
-  if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "AUTO10", discountPercent: 10 };
+  if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
   const storewideDiscount = appliedStoreCredit ? 0 : storewideDiscountForSubtotal(afterPromotion);
 
   const totalSavings =
@@ -3290,7 +3290,7 @@ if (addressInput && !document.getElementById("phone")) {
 
 loadProducts();
 loadPersonalCredit();
-appliedStorewideCode = { code: "AUTO10", discountPercent: 10 };
+appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
 function fillTelegram() {
   const el = document.getElementById("telegramHandle");
   const note = document.getElementById("telegramNote");
