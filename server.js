@@ -8368,6 +8368,7 @@ The review has been removed.`,
       
       if (data === "admin_credit_view") {
         if (!isAdmin(q.from?.id)) return;
+        try {
         const rows = db.prepare("SELECT telegram_id, balance_pence FROM customer_credit WHERE balance_pence > 0").all();
         const codes = [...referralEarnings.entries()].filter(([, c]) => c.oneTime && !c.used && c.balancePence > 0);
         const lines = [];
@@ -8387,6 +8388,7 @@ The review has been removed.`,
         return safeSendMessage(chatId, "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now."), {
           reply_markup: { inline_keyboard: [[{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] }
         });
+        } catch (e) { return safeSendMessage(chatId, "Could not load store credit: " + e.message); }
       }
 
       if (data === "admin_credit_home") {
