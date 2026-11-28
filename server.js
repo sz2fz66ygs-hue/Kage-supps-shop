@@ -4380,7 +4380,7 @@ app.post(
 
       const pouchDeals = calculatePouchDeals(lineItems);
       const injDeals = calculateInjectableDeals(lineItems);
-      const promotionDiscountPence =
+      let promotionDiscountPence =
         promotionResult.promotionDiscountPence + pouchDeals.total + injDeals.total;
 
       const appliedPromotions = [
