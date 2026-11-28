@@ -2057,7 +2057,7 @@ async function applyStoreCredit() {
   try {
     const res =
       await fetch(
-        `/api/store-credit-code/${encodeURIComponent(code)}?telegramId=${encodeURIComponent(getTelegramIdentity().id || "")}`
+        `/api/store-credit-code/${encodeURIComponent(code)}?telegramId=${encodeURIComponent(getTelegramIdentity().id || "")}&username=${encodeURIComponent(getTelegramIdentity().username || "")}`
       );
 
     const data =
