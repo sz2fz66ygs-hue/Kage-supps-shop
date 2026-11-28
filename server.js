@@ -4554,7 +4554,11 @@ app.post(
         }
         const ownerId = String(credit?.owner || "").replace(/^@/, "");
         const buyerId = String(verifiedTelegramId(req.body?.initData) || telegramId || "");
-        if (credit?.oneTime && ownerId && buyerId && ownerId !== buyerId) {
+        const buyerUser = String(telegramUsername || "").replace(/^@/, "").toLowerCase();
+        const ownerUser = String(credit?.owner || "").replace(/^@/, "").toLowerCase();
+        const idOk = buyerId && ownerId && buyerId === ownerId;
+        const userOk = buyerUser && ownerUser && buyerUser === ownerUser;
+        if (credit?.oneTime && ownerId && (buyerId || buyerUser) && !idOk && !userOk) {
           return res.status(400).json({ error: "This store credit code belongs to another account." });
         }
         const owner = normaliseUsername(credit?.owner || "");
