@@ -1,9 +1,10 @@
-const CACHE = "kage-v8";
-const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/logo.png", "/products.json", "/manifest.json"];
+// Bump CACHE whenever this file changes so phones drop their old copies.
+const CACHE = "kage-v9";
+const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/logo.png", "/manifest.json"];
 
 self.addEventListener("install", event => {
   event.waitUntil(
-    caches.open(CACHE).then(cache => cache.addAll(ASSETS)).then(() => self.skipWaiting())
+    caches.open(CACHE).then(cache => cache.addAll(ASSETS)).catch(() => {}).then(() => self.skipWaiting())
   );
 });
 
@@ -13,17 +14,23 @@ self.addEventListener("activate", event => {
   );
 });
 
+// Network first for everything, so customers always get the latest shop
+// code, prices and stock. The cache is only used when the phone is offline.
+// API calls are never cached.
 self.addEventListener("fetch", event => {
-  if (event.request.method !== "GET") return;
-  // Network-first for HTML so refreshes get the latest
-  if (event.request.headers.get("accept")?.includes("text/html")) {
-    event.respondWith(
-      fetch(event.request).catch(() => caches.match(event.request))
-    );
-    return;
-  }
-  // Cache-first for other assets
+  const request = event.request;
+  if (request.method !== "GET") return;
+  const url = new URL(request.url);
+  if (url.origin !== self.location.origin || url.pathname.startsWith("/api/")) return;
   event.respondWith(
-    caches.match(event.request).then(cached => cached || fetch(event.request))
+    fetch(request)
+      .then(response => {
+        if (response.ok && ASSETS.includes(url.pathname)) {
+          const copy = response.clone();
+          caches.open(CACHE).then(cache => cache.put(url.pathname, copy)).catch(() => {});
+        }
+        return response;
+      })
+      .catch(() => caches.match(url.pathname).then(cached => cached || caches.match(request)))
   );
 });

@@ -1,8 +1,8 @@
 import "dotenv/config";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
-import { randomUUID, createHmac, scryptSync, timingSafeEqual, randomBytes, randomInt } from "crypto";
+import { randomUUID, createHmac, createHash, scryptSync, timingSafeEqual, randomBytes, randomInt } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import TelegramBot from "node-telegram-bot-api";
@@ -1836,7 +1836,7 @@ app.get("/api/admin/orders", (req, res) => {
       dispatch: formatShippingDay(getShippingDay(order)),
       trackingNumber: order.trackingNumber || "",
       items: formatOrderItems(order.items).split("\n"),
-      copyAddress: [order.customerName, order.address, order.phone].filter(Boolean).join("\n"),
+      copyAddress: shippingLabel(order),
       copyOrder: [`#${order.orderId}`, order.customerName, formatOrderItems(order.items)].filter(Boolean).join("\n")
     }));
   res.json({ count: ready.length, orders: ready });
@@ -2100,6 +2100,21 @@ app.get("/kage-spin.js", (_req, res) => {
 })();`);
 });
 
+const assetVersions = new Map();
+function assetVersion(file) {
+  try {
+    const full = path.join(__dirname, "public", file);
+    const stamp = statSync(full).mtimeMs;
+    const cached = assetVersions.get(file);
+    if (cached && cached.stamp === stamp) return cached.version;
+    const version = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 10);
+    assetVersions.set(file, { stamp, version });
+    return version;
+  } catch {
+    return "0";
+  }
+}
+
 app.use((req, res, next) => {
   const acceptsHtml = String(req.headers.accept || "").includes("text/html");
   const isPage = req.method === "GET" && (req.path === "/" || req.path.endsWith(".html"));
@@ -2113,6 +2128,10 @@ app.use((req, res, next) => {
 
   try {
     let html = readFileSync(filePath, "utf8");
+    // Stamp script/stylesheet links with a hash of the file, so phones load
+    // the new version as soon as it changes instead of an old cached copy.
+    html = html.replace(/(src|href)="\/(app\.js|style\.css|web\.js|site\.css|shop\.css|admin\.js|pack\.js)(\?v=[^"]*)?"/g,
+      (_match, attr, file) => `${attr}="/${file}?v=${assetVersion(file)}"`);
     if (!html.includes("kage-spin.js")) {
       html = html.replace(
         "</body>",
@@ -2157,11 +2176,40 @@ function splitAddressForLabel(address) {
   return { lines: lines.filter((_, i) => i !== index), postcode: lines[index].toUpperCase() };
 }
 
-async function sendLabelParts(chatId, order) {
+// A line that looks like a person's name rather than part of an address.
+function looksLikeName(line) {
+  const text = String(line || "").trim();
+  return Boolean(text) && !/\d/.test(text) && !/@/.test(text) && text.split(/\s+/).length <= 4 && text.length <= 40;
+}
+
+// The name to print on the label. Customers are asked to put their name on
+// the first line; if they started with the street instead, use the name on
+// their Telegram account.
+function shippingName(order) {
+  const first = splitAddressForLabel(order.address).lines[0];
+  if (looksLikeName(first)) return first;
+  if (looksLikeName(order.customerName)) return order.customerName;
+  return String(order.telegramName || "").trim() || String(order.telegramUsername || "").replace(/^@/, "") || "No name";
+}
+
+// The whole shipping label as one block, ready to copy:
+// name, address lines, postcode, phone (email lines left off).
+function shippingLabel(order) {
   const split = splitAddressForLabel(order.address);
-  const address = split.lines.join("\n") || order.address || "No address";
-  const postcode = split.postcode || "";
-  const phone = order.phone || "";
+  const lines = split.lines.filter(line => !/@/.test(line));
+  const name = shippingName(order);
+  if (lines.length && lines[0].toLowerCase() === name.toLowerCase()) lines.shift();
+  // Phone numbers typed into the address box go after the postcode.
+  const isPhone = line => !/[a-z]/i.test(line) && line.replace(/\D/g, "").length >= 10;
+  const addressLines = lines.filter(line => !isPhone(line));
+  const phoneLines = lines.filter(isPhone);
+  const phone = String(order.phone || "").trim();
+  const phoneDigits = phone.replace(/\D/g, "");
+  const phoneListed = phoneDigits && phoneLines.some(line => line.replace(/\D/g, "").includes(phoneDigits));
+  return [name, ...addressLines, split.postcode, ...phoneLines, phoneListed ? "" : phone].filter(Boolean).join("\n");
+}
+
+async function sendLabelParts(chatId, order) {
   const tg = order.telegramUsername
     ? `@${String(order.telegramUsername).replace(/^@/, "")}`
     : (order.telegramName || "");
@@ -2171,10 +2219,7 @@ async function sendLabelParts(chatId, order) {
   const note = [
     `📦 Order #${order.orderId}`,
     "",
-    order.customerName || "No name",
-    address,
-    postcode,
-    phone,
+    shippingLabel(order),
     tg,
     "",
     itemLines,
@@ -2286,7 +2331,7 @@ async function sendShippingStages(chatId) {
     const items = group.orders.slice(0, 12).map(order => {
       const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
       const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-      return `#${order.orderId} · ${order.customerName || "?"} · ${units}u${packed}`;
+      return `#${order.orderId} · ${shippingName(order)} · ${units}u${packed}`;
     }).join("\n");
     const more = group.orders.length > 12 ? `\n+ ${group.orders.length - 12} more` : "";
     return `${header}\n${items}${more}`;
@@ -3167,6 +3212,7 @@ if (token) {
       { command: "paid", description: "Mark order paid" },
       { command: "tracking", description: "Add tracking" },
       { command: "myid", description: "Show Telegram ID" },
+      { command: "checkcode", description: "Look up a store credit code" },
       { command: "setpacking", description: "Set packing chat" },
       { command: "toship", description: "Orders by shipping day" }
     ]).catch(err => {
@@ -3247,11 +3293,10 @@ async function postOrderToGroup(order) {
   const when = new Date(order.createdAt || Date.now());
   const stamp = when.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   await safeSendMessage(groupId, `#${order.orderId} · ${stamp}\n${getOrderStatusText(order)}`);
-  await safeSendMessage(groupId, order.customerName || "No name");
+  // Shipping label as one message (name first), so it can be copied in one go.
+  await safeSendMessage(groupId, shippingLabel(order));
   const tg = order.telegramUsername ? "@" + String(order.telegramUsername).replace(/^@/, "") : "";
   if (tg) await safeSendMessage(groupId, tg);
-  await safeSendMessage(groupId, order.address || "No address");
-  if (order.phone) await safeSendMessage(groupId, order.phone);
   await safeSendMessage(groupId, items);
 }
 
@@ -3377,8 +3422,7 @@ async function resendShippingDayOrders() {
   await safeSendMessage(packingChat, `📦 ${formatShippingDay(today)} — ${toResend.length} to pack\n\nOldest first. Address and items are separate so each is easy to copy.`);
 
   for (const order of toResend) {
-    const split = splitAddressForLabel(order.address);
-    const address = [order.customerName || "No name", ...(split.lines || []), split.postcode, order.phone || ""].filter(Boolean).join("\n");
+    const address = shippingLabel(order);
     const items = formatOrderItems(order.items);
     const packed = order.fulfilmentStatus === "packed" ? " · packed" : "";
 
@@ -3989,7 +4033,7 @@ Order:
 #${order.orderId}
 
 Total:
-${money(order.totalPence)}
+${money(order.totalPence)}${order.paidWithStoreCredit ? " (paid in full with store credit)" : ""}
 
 Your order is now being processed. We will message you when it is dispatched.
 
@@ -4467,7 +4511,8 @@ function priceBasket(body, buyer) {
     spendThresholdDiscountPence = 0;
     personalTenPence = 0;
     creditCodeBalancePence = Number(credit.balancePence || 0);
-    storeCreditPence = Math.min(subtotalPence, creditCodeBalancePence);
+    // A store credit code pays for the products and the delivery fee.
+    storeCreditPence = Math.min(subtotalPence + SHIPPING_PENCE, creditCodeBalancePence);
     if (storeCreditPence > 0) appliedCreditCode = storeCreditCode;
   }
   // Account balances are never applied automatically: the customer redeems a
@@ -4477,7 +4522,8 @@ function priceBasket(body, buyer) {
   const belowMinimum = storeCreditPence <= 0 && afterDiscounts < minPence;
   const productsAfterDiscount = Math.max(0, afterDiscounts - storeCreditPence);
   const shippingPence = SHIPPING_PENCE;
-  const totalPence = productsAfterDiscount + shippingPence;
+  const shippingCoveredByCreditPence = Math.min(shippingPence, Math.max(0, storeCreditPence - afterDiscounts));
+  const totalPence = productsAfterDiscount + shippingPence - shippingCoveredByCreditPence;
   const totalSavingsPence = promotionDiscountPence + discountPence + storewideDiscountPence + spendThresholdDiscountPence + personalTenPence;
 
   return {
@@ -4500,6 +4546,7 @@ function priceBasket(body, buyer) {
     creditCodeBalancePence,
     totalSavingsPence,
     shippingPence,
+    shippingCoveredByCreditPence,
     totalPence,
     minPence,
     belowMinimum
@@ -4522,7 +4569,8 @@ function publicQuote(priced) {
     storeCreditPence: priced.storeCreditPence,
     totalSavingsPence: priced.totalSavingsPence,
     shippingPence: priced.shippingPence,
-    totalBeforeShippingPence: priced.totalPence - priced.shippingPence,
+    shippingCoveredByCreditPence: priced.shippingCoveredByCreditPence,
+    totalBeforeShippingPence: Math.max(0, priced.totalPence - priced.shippingPence + priced.shippingCoveredByCreditPence),
     totalPence: priced.totalPence,
     minimumPence: priced.minPence,
     belowMinimum: priced.belowMinimum
@@ -4592,7 +4640,11 @@ app.post(
       const order = {
         orderId,
         customerId: customer?.id || null,
-        customerName: String(customer?.name || _formName || "").trim().slice(0, 120),
+        customerName: (() => {
+          const typed = String(customer?.name || _formName || "").trim().slice(0, 120);
+          if (looksLikeName(typed)) return typed;
+          return String(body.telegramName || "").trim().slice(0, 120) || typed;
+        })(),
         phone: String(customer?.phone || _formPhone || "").trim().slice(0, 40),
         personalTenPence: priced.personalTenPence,
         personalTenGrant: priced.personalTenGrant,
@@ -4614,6 +4666,7 @@ app.post(
         totalSavingsPence: priced.totalSavingsPence,
         storeCreditPence: priced.storeCreditPence,
         shippingPence: priced.shippingPence,
+        shippingCoveredByCreditPence: priced.shippingCoveredByCreditPence,
         totalPence: priced.totalPence,
         discountCode: priced.appliedDiscountCode,
         storewideCode: priced.appliedStorewideCode,
@@ -4754,7 +4807,7 @@ Store credit used:
 -${money(storeCreditPence)}${storeCreditPence > 0 ? " (store credit applied, promotions removed)" : ""}
 
 Shipping:
-${money(shippingPence)}
+${money(shippingPence)}${order.shippingCoveredByCreditPence > 0 ? ` (${money(order.shippingCoveredByCreditPence)} paid with store credit)` : ""}
 
 TOTAL:
 ${money(totalPence)}
@@ -4780,15 +4833,47 @@ Commission once paid: ${money(
     : ""
 }
 
-Status:
+${totalPence === 0 ? "Status:\nPaid in full with store credit" : `Status:
 Awaiting payment
 
 Stock reserved for:
 ${STOCK_RESERVATION_MINUTES} minutes
 
 Reservation expires:
-${order.reservationExpiresAt}`
+${order.reservationExpiresAt}`}`
       ).catch(err => console.error("NEW ORDER NOTIFY ERROR:", err?.message || err));
+
+      // Store credit covered everything, including delivery: nothing to pay,
+      // so the order goes straight through the normal paid flow (stock,
+      // packing slip, customer message).
+      let paidInFull = false;
+      if (totalPence === 0) {
+        order.paidWithStoreCredit = true;
+        saveOrder(order);
+        const paid = await markOrderPaid(order);
+        paidInFull = Boolean(paid.ok);
+        if (!paid.ok) console.error("STORE CREDIT ORDER COULD NOT BE MARKED PAID:", order.orderId, paid.error);
+      }
+
+      if (paidInFull) {
+        return res.json({
+          ok: true,
+          orderId,
+          paidInFull: true,
+          subtotalPence,
+          discountPence,
+          promotionDiscountPence,
+          appliedPromotions,
+          storewideDiscountPence,
+          totalSavingsPence,
+          storeCreditPence,
+          shippingPence,
+          shippingCoveredByCreditPence: order.shippingCoveredByCreditPence,
+          totalPence: 0,
+          status: order.paymentStatus,
+          payment: null
+        });
+      }
 
       return res.json({
         ok: true,
@@ -6752,6 +6837,46 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     }
   );
 
+  // /checkcode SC1234ABCD — admin lookup of a store credit code's history.
+  bot.onText(/^\/checkcode(?:@\w+)?(?:\s+(\S+))?$/i, async (msg, match) => {
+    if (!isAdmin(msg.from?.id)) return;
+    const code = normaliseCode(match?.[1] || "");
+    if (!code) return safeSendMessage(msg.chat.id, "Send /checkcode followed by the code, e.g. /checkcode SCW11A8N");
+    const record = lookupReferralRecord(code);
+    if (!record) return safeSendMessage(msg.chat.id, `${code}: not found.`);
+    const ownerId = String(record.owner || "").replace(/^@/, "");
+    const handle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ? AND username NOT LIKE 'id:%'").get(ownerId)?.username;
+    const status = record.mergedInto ? `merged into ${record.mergedInto}${record.mergedAt ? " on " + record.mergedAt.slice(0, 16).replace("T", " ") : ""}`
+      : record.removedAt ? `${record.removedHow || "removed"} (${money(record.removedPence || 0)}) on ${record.removedAt.slice(0, 16).replace("T", " ")}`
+      : record.used ? "used / on an order"
+      : "active";
+    const onOrders = [...orders.values()]
+      .filter(order => normaliseCode(order.storeCreditCode) === code)
+      .sort((x, y) => new Date(x.createdAt || 0) - new Date(y.createdAt || 0))
+      .map(order => `#${order.orderId} ${String(order.createdAt || "").slice(0, 16).replace("T", " ")} · ${order.paymentStatus} · used ${money(order.storeCreditPence)}${order.storeCreditUnusedReturnedPence ? ` · ${money(order.storeCreditUnusedReturnedPence)} back to balance` : ""}${order.storeCreditRestored ? " · credit given back" : ""}`);
+    const others = [...referralEarnings.entries()]
+      .filter(([other, c]) => other !== code && c?.oneTime && String(c.owner || "").replace(/^@/, "") === ownerId)
+      .map(([other, c]) => `${other}: ${money(c.balancePence)}${c.used ? " (used/removed)" : " (active)"}`);
+    const lines = [
+      `🔎 ${code}`,
+      ``,
+      `Owner: ${handle ? "@" + handle : "?"} (${ownerId || "?"})`,
+      `Value now: ${money(record.balancePence)}`,
+      `Status: ${status}`,
+      `Created: ${record.createdAt ? record.createdAt.slice(0, 16).replace("T", " ") : "before tracking started"}`,
+      record.mergedFrom?.length ? `Made by merging: ${record.mergedFrom.join(", ")}` : "",
+      ``,
+      `Orders that used it:`,
+      onOrders.length ? onOrders.join("\n") : "none",
+      ``,
+      `Their other codes:`,
+      others.length ? others.join("\n") : "none",
+      ``,
+      `Their balance: ${money(getCustomerCredit(ownerId))}`
+    ].filter(line => line !== "");
+    return safeSendMessage(msg.chat.id, lines.join("\n").replace(/\n(Orders that used it:|Their other codes:|Their balance:)/g, "\n\n$1"));
+  });
+
   bot.onText(
     /^\/myearnings(?:@\w+)?$/i,
     async msg => {
@@ -7881,9 +8006,7 @@ ${productLines || "No activity in the last 7 days."}`
         if (!isAdmin(q.from?.id)) return;
         const order = orders.get(Number(data.replace("copyaddr_", "")));
         if (!order) return;
-        const split = splitAddressForLabel(order.address);
-        const address = [order.customerName || "", ...split.lines, split.postcode, order.phone || ""].filter(Boolean).join("\n");
-        return safeSendMessage(chatId, address);
+        return safeSendMessage(chatId, shippingLabel(order));
       }
 
       if (data.startsWith("copyorder_")) {
@@ -8406,6 +8529,8 @@ The review has been removed.`,
         );
       }
 
+      // Remove asks first: return the value to the customer's balance, or
+      // delete it outright (for a duplicate or a code made by mistake).
       if (data.startsWith("admin_credit_remove:")) {
         if (!isAdmin(q.from?.id)) return;
         const code = normaliseCode(data.slice("admin_credit_remove:".length));
@@ -8415,21 +8540,42 @@ The review has been removed.`,
             reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
           });
         }
-        // The code stops working; its value goes back to the owner's balance
-        // so they can redeem a fresh code.
+        const amount = Number(record.balancePence || 0);
+        return safeSendMessage(chatId, `🗑 Remove ${code} (${money(amount)})?\n\nReturn: the code stops working and ${money(amount)} goes back on the customer's balance.\nDelete: the code stops working and the ${money(amount)} is gone (use this for a duplicate).`, {
+          reply_markup: { inline_keyboard: [
+            [{ text: `↩️ Remove and return ${money(amount)}`, callback_data: `admin_credit_refund:${code}` }],
+            [{ text: `🗑 Delete, don't return it`, callback_data: `admin_credit_void:${code}` }],
+            [{ text: "Cancel", callback_data: "admin_credit_view" }]
+          ] }
+        });
+      }
+
+      if (data.startsWith("admin_credit_refund:") || data.startsWith("admin_credit_void:")) {
+        if (!isAdmin(q.from?.id)) return;
+        const refund = data.startsWith("admin_credit_refund:");
+        const code = normaliseCode(data.slice(data.indexOf(":") + 1));
+        const record = referralEarnings.get(code);
+        if (!record || !record.oneTime || record.used) {
+          return safeSendMessage(chatId, `${code} is already used or removed.`, {
+            reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
+          });
+        }
         const ownerId = String(record.owner || "").replace(/^@/, "");
         const amount = Number(record.balancePence || 0);
         const isTelegramId = /^\d+$/.test(ownerId);
-        if (amount > 0 && isTelegramId) addCustomerCredit(ownerId, amount);
+        const returned = refund && amount > 0 && isTelegramId;
+        if (returned) addCustomerCredit(ownerId, amount);
         record.used = true;
         record.removedAt = new Date().toISOString();
         record.removedBy = String(q.from?.id || "");
+        record.removedHow = returned ? "returned to balance" : "deleted";
+        record.removedPence = amount;
         record.balancePence = 0;
         saveReferralEarnings(code, record);
         if (isTelegramId && getMetaValue("creditcode:" + ownerId) === code) setMetaValue("creditcode:" + ownerId, "");
         return safeSendMessage(
           chatId,
-          `🗑 ${code} removed.${amount > 0 && isTelegramId ? ` ${money(amount)} is back on the customer's balance.` : ""}`,
+          returned ? `↩️ ${code} removed. ${money(amount)} is back on the customer's balance.` : `🗑 ${code} deleted. ${money(amount)} removed.`,
           { reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }], [{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] } }
         );
       }
@@ -8544,7 +8690,7 @@ The review has been removed.`,
           const day = getShippingDay(order);
           const dayLabel = day ? formatShippingDay(day).split(" ")[0] : "";
           const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-          return [{ text: `#${order.orderId} · ${order.customerName || "?"} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
+          return [{ text: `#${order.orderId} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
         });
         buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
         return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {

@@ -1397,12 +1397,14 @@ function renderBasket() {
   let storewideDiscount = appliedStorewideCode ? Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10) : 0;
 
   let totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
-  const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal) : 0;
+  // A store credit code also pays the £5 delivery.
+  const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal + 500) : 0;
   // Account credit is never applied automatically; it is used through a
   // one-time code (Redeem code), which then shows as appliedStoreCredit.
   let personalCredit = 0;
   let credit = codeCredit + personalCredit;
 
+  let shippingCovered = appliedStoreCredit ? Math.min(500, Math.max(0, credit - subtotal)) : 0;
   let totalBeforeShipping = appliedStoreCredit
     ? Math.max(0, subtotal - credit)
     : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount - personalCredit);
@@ -1422,6 +1424,7 @@ function renderBasket() {
     credit = quote.storeCreditPence;
     personalCredit = 0;
     totalBeforeShipping = quote.totalBeforeShippingPence;
+    shippingCovered = quote.shippingCoveredByCreditPence || 0;
     minimum = quote.minimumPence;
     belowMinimum = quote.belowMinimum;
   }
@@ -1541,7 +1544,8 @@ function renderBasket() {
             Store credit${appliedStoreCredit?.code ? ` <strong>${escapeHtml(appliedStoreCredit.code)}</strong>` : ""}:
             −${money(credit)}
           </div>
-          <div class="discount-line">Balance left after this order: ${money(Math.max(0, personalCreditPence - personalCredit))}</div>
+          ${shippingCovered > 0 ? `<div class="discount-line">Includes ${money(shippingCovered)} delivery${totalBeforeShipping === 0 && shippingCovered >= 500 ? " — nothing to pay" : ""}</div>` : ""}
+          <div class="discount-line">Balance left after this order: ${money(Math.max(0, personalCreditPence + (appliedStoreCredit ? Math.max(0, Number(appliedStoreCredit.balancePence || 0) - credit) : 0)))}</div>
         `
         : personalCreditPence > 0
           ? `<div class="discount-line">Store credit available: ${money(personalCreditPence)} <button type="button" id="redeemCreditBtn" style="margin-left:8px;font-size:12px">Redeem code</button></div>`
@@ -2398,7 +2402,9 @@ async function submitOrder() {
     }
 
     setStatus(
-      `Order #${data.orderId} created — total ${money(data.totalPence)} including shipping.`,
+      data.paidInFull
+        ? `Order #${data.orderId} is paid in full with store credit, including delivery. We'll message you when it's dispatched.`
+        : `Order #${data.orderId} created — total ${money(data.totalPence)} including shipping.`,
       "success"
     );
     try { localStorage.setItem("kage-open-order", JSON.stringify({ orderId: data.orderId })); } catch {}
@@ -3589,52 +3595,35 @@ async function loadMyOrders() {
 }
 loadMyOrders();
 
-document.addEventListener("click", async (e) => {
-  if (e.target?.id !== "applyCode") return;
-  const raw = document.getElementById("codeBox")?.value.trim().toUpperCase() || "";
-  const msg = document.getElementById("codeMessage");
-  if (msg) msg.textContent = "Checking…";
-  if (!raw) { if (msg) msg.textContent = "Enter a code."; return; }
-  // Try store credit first (SC prefix)
-  if (raw.startsWith("SC")) {
-    document.getElementById("storeCreditCode").value = raw;
-    applyStoreCredit();
-    return;
-  }
-  // Try affiliate
-  try {
-    const res = await fetch("/api/discount-codes/" + encodeURIComponent(raw));
-    if (res.ok) {
-      document.getElementById("discountCode").value = raw;
-      document.getElementById("applyDiscount")?.click();
-      if (msg) msg.textContent = "Affiliate code applied.";
-      return;
-    }
-  } catch {}
-  // Fall back to promo
-  document.getElementById("storewideCode").value = raw;
-  document.getElementById("applyStorewide")?.click();
-  if (msg) msg.textContent = "Promo code applied.";
-});
-
+// The single handler for the code box's Apply button (index.html calls it
+// via onclick). It always ends with a visible message under the box.
 window.applyCodeNow = async function() {
   const raw = (document.getElementById("codeBox")?.value || "").trim().toUpperCase();
   const msg = document.getElementById("codeMessage");
-  if (msg) msg.textContent = "Checking…";
-  if (!raw) { if (msg) msg.textContent = "Enter a code."; return; }
-  if (raw.startsWith("SC")) {
-    try {
-      const id = getTelegramIdentity();
-      const res = await fetch("/api/store-credit-code/" + encodeURIComponent(raw) + "?initData=" + encodeURIComponent(id.initData || ""));
-      const data = await res.json();
-      if (!res.ok) { if (msg) msg.textContent = data.error || "Code not found."; return; }
-      appliedStoreCredit = { code: data.code, balancePence: Number(data.balancePence) };
-      appliedCode = null;
-      appliedStorewideCode = null;
-      if (msg) msg.textContent = "Applied: " + money(data.balancePence) + " off.";
-      renderBasket();
-    } catch (e) { if (msg) msg.textContent = "Error: " + e.message; }
-    return;
+  const show = text => { if (msg) msg.textContent = text; };
+  const statusText = () => document.getElementById("status")?.textContent?.trim() || "";
+  show("Checking…");
+  if (!raw) return show("Enter a code.");
+  try {
+    if (raw.startsWith("SC")) {
+      const field = document.getElementById("storeCreditCode");
+      if (field) field.value = raw;
+      await applyStoreCredit();
+      if (!appliedStoreCredit || appliedStoreCredit.code !== raw) show(statusText() || "That store credit code didn't work. Open the shop from the bot and try again.");
+      return;
+    }
+    const res = await fetch("/api/discount-codes/" + encodeURIComponent(raw));
+    if (res.ok) {
+      const field = document.getElementById("discountCode");
+      if (field) field.value = raw;
+      await applyDiscountCode();
+      return show(appliedCode?.code === raw ? `${raw} applied.` : (statusText() || "That code isn't valid."));
+    }
+    const field = document.getElementById("storewideCode");
+    if (field) field.value = raw;
+    await applyStorewideCode();
+    show(appliedStorewideCode?.code === raw ? `${raw} applied.` : (statusText() || "That code isn't valid."));
+  } catch (err) {
+    show("Couldn't check that code: " + (err?.message || "try again") + ".");
   }
-  if (msg) msg.textContent = "Applied.";
 };
