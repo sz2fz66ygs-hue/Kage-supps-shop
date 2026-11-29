@@ -1836,7 +1836,7 @@ app.get("/api/admin/orders", (req, res) => {
       dispatch: formatShippingDay(getShippingDay(order)),
       trackingNumber: order.trackingNumber || "",
       items: formatOrderItems(order.items).split("\n"),
-      copyAddress: [order.customerName, order.address, order.phone].filter(Boolean).join("\n"),
+      copyAddress: shippingLabel(order),
       copyOrder: [`#${order.orderId}`, order.customerName, formatOrderItems(order.items)].filter(Boolean).join("\n")
     }));
   res.json({ count: ready.length, orders: ready });
@@ -2176,11 +2176,40 @@ function splitAddressForLabel(address) {
   return { lines: lines.filter((_, i) => i !== index), postcode: lines[index].toUpperCase() };
 }
 
-async function sendLabelParts(chatId, order) {
+// A line that looks like a person's name rather than part of an address.
+function looksLikeName(line) {
+  const text = String(line || "").trim();
+  return Boolean(text) && !/\d/.test(text) && !/@/.test(text) && text.split(/\s+/).length <= 4 && text.length <= 40;
+}
+
+// The name to print on the label. Customers are asked to put their name on
+// the first line; if they started with the street instead, use the name on
+// their Telegram account.
+function shippingName(order) {
+  const first = splitAddressForLabel(order.address).lines[0];
+  if (looksLikeName(first)) return first;
+  if (looksLikeName(order.customerName)) return order.customerName;
+  return String(order.telegramName || "").trim() || String(order.telegramUsername || "").replace(/^@/, "") || "No name";
+}
+
+// The whole shipping label as one block, ready to copy:
+// name, address lines, postcode, phone (email lines left off).
+function shippingLabel(order) {
   const split = splitAddressForLabel(order.address);
-  const address = split.lines.join("\n") || order.address || "No address";
-  const postcode = split.postcode || "";
-  const phone = order.phone || "";
+  const lines = split.lines.filter(line => !/@/.test(line));
+  const name = shippingName(order);
+  if (lines.length && lines[0].toLowerCase() === name.toLowerCase()) lines.shift();
+  // Phone numbers typed into the address box go after the postcode.
+  const isPhone = line => !/[a-z]/i.test(line) && line.replace(/\D/g, "").length >= 10;
+  const addressLines = lines.filter(line => !isPhone(line));
+  const phoneLines = lines.filter(isPhone);
+  const phone = String(order.phone || "").trim();
+  const phoneDigits = phone.replace(/\D/g, "");
+  const phoneListed = phoneDigits && phoneLines.some(line => line.replace(/\D/g, "").includes(phoneDigits));
+  return [name, ...addressLines, split.postcode, ...phoneLines, phoneListed ? "" : phone].filter(Boolean).join("\n");
+}
+
+async function sendLabelParts(chatId, order) {
   const tg = order.telegramUsername
     ? `@${String(order.telegramUsername).replace(/^@/, "")}`
     : (order.telegramName || "");
@@ -2190,10 +2219,7 @@ async function sendLabelParts(chatId, order) {
   const note = [
     `📦 Order #${order.orderId}`,
     "",
-    order.customerName || "No name",
-    address,
-    postcode,
-    phone,
+    shippingLabel(order),
     tg,
     "",
     itemLines,
@@ -2305,7 +2331,7 @@ async function sendShippingStages(chatId) {
     const items = group.orders.slice(0, 12).map(order => {
       const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
       const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-      return `#${order.orderId} · ${order.customerName || "?"} · ${units}u${packed}`;
+      return `#${order.orderId} · ${shippingName(order)} · ${units}u${packed}`;
     }).join("\n");
     const more = group.orders.length > 12 ? `\n+ ${group.orders.length - 12} more` : "";
     return `${header}\n${items}${more}`;
@@ -3267,11 +3293,10 @@ async function postOrderToGroup(order) {
   const when = new Date(order.createdAt || Date.now());
   const stamp = when.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   await safeSendMessage(groupId, `#${order.orderId} · ${stamp}\n${getOrderStatusText(order)}`);
-  await safeSendMessage(groupId, order.customerName || "No name");
+  // Shipping label as one message (name first), so it can be copied in one go.
+  await safeSendMessage(groupId, shippingLabel(order));
   const tg = order.telegramUsername ? "@" + String(order.telegramUsername).replace(/^@/, "") : "";
   if (tg) await safeSendMessage(groupId, tg);
-  await safeSendMessage(groupId, order.address || "No address");
-  if (order.phone) await safeSendMessage(groupId, order.phone);
   await safeSendMessage(groupId, items);
 }
 
@@ -3397,8 +3422,7 @@ async function resendShippingDayOrders() {
   await safeSendMessage(packingChat, `📦 ${formatShippingDay(today)} — ${toResend.length} to pack\n\nOldest first. Address and items are separate so each is easy to copy.`);
 
   for (const order of toResend) {
-    const split = splitAddressForLabel(order.address);
-    const address = [order.customerName || "No name", ...(split.lines || []), split.postcode, order.phone || ""].filter(Boolean).join("\n");
+    const address = shippingLabel(order);
     const items = formatOrderItems(order.items);
     const packed = order.fulfilmentStatus === "packed" ? " · packed" : "";
 
@@ -4616,7 +4640,11 @@ app.post(
       const order = {
         orderId,
         customerId: customer?.id || null,
-        customerName: String(customer?.name || _formName || "").trim().slice(0, 120),
+        customerName: (() => {
+          const typed = String(customer?.name || _formName || "").trim().slice(0, 120);
+          if (looksLikeName(typed)) return typed;
+          return String(body.telegramName || "").trim().slice(0, 120) || typed;
+        })(),
         phone: String(customer?.phone || _formPhone || "").trim().slice(0, 40),
         personalTenPence: priced.personalTenPence,
         personalTenGrant: priced.personalTenGrant,
@@ -7978,9 +8006,7 @@ ${productLines || "No activity in the last 7 days."}`
         if (!isAdmin(q.from?.id)) return;
         const order = orders.get(Number(data.replace("copyaddr_", "")));
         if (!order) return;
-        const split = splitAddressForLabel(order.address);
-        const address = [order.customerName || "", ...split.lines, split.postcode, order.phone || ""].filter(Boolean).join("\n");
-        return safeSendMessage(chatId, address);
+        return safeSendMessage(chatId, shippingLabel(order));
       }
 
       if (data.startsWith("copyorder_")) {
@@ -8664,7 +8690,7 @@ The review has been removed.`,
           const day = getShippingDay(order);
           const dayLabel = day ? formatShippingDay(day).split(" ")[0] : "";
           const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-          return [{ text: `#${order.orderId} · ${order.customerName || "?"} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
+          return [{ text: `#${order.orderId} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
         });
         buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
         return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
