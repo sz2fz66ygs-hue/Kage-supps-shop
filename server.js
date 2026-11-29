@@ -3186,6 +3186,7 @@ if (token) {
       { command: "paid", description: "Mark order paid" },
       { command: "tracking", description: "Add tracking" },
       { command: "myid", description: "Show Telegram ID" },
+      { command: "checkcode", description: "Look up a store credit code" },
       { command: "setpacking", description: "Set packing chat" },
       { command: "toship", description: "Orders by shipping day" }
     ]).catch(err => {
@@ -6808,6 +6809,46 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     }
   );
 
+  // /checkcode SC1234ABCD — admin lookup of a store credit code's history.
+  bot.onText(/^\/checkcode(?:@\w+)?(?:\s+(\S+))?$/i, async (msg, match) => {
+    if (!isAdmin(msg.from?.id)) return;
+    const code = normaliseCode(match?.[1] || "");
+    if (!code) return safeSendMessage(msg.chat.id, "Send /checkcode followed by the code, e.g. /checkcode SCW11A8N");
+    const record = lookupReferralRecord(code);
+    if (!record) return safeSendMessage(msg.chat.id, `${code}: not found.`);
+    const ownerId = String(record.owner || "").replace(/^@/, "");
+    const handle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ? AND username NOT LIKE 'id:%'").get(ownerId)?.username;
+    const status = record.mergedInto ? `merged into ${record.mergedInto}${record.mergedAt ? " on " + record.mergedAt.slice(0, 16).replace("T", " ") : ""}`
+      : record.removedAt ? `${record.removedHow || "removed"} (${money(record.removedPence || 0)}) on ${record.removedAt.slice(0, 16).replace("T", " ")}`
+      : record.used ? "used / on an order"
+      : "active";
+    const onOrders = [...orders.values()]
+      .filter(order => normaliseCode(order.storeCreditCode) === code)
+      .sort((x, y) => new Date(x.createdAt || 0) - new Date(y.createdAt || 0))
+      .map(order => `#${order.orderId} ${String(order.createdAt || "").slice(0, 16).replace("T", " ")} · ${order.paymentStatus} · used ${money(order.storeCreditPence)}${order.storeCreditUnusedReturnedPence ? ` · ${money(order.storeCreditUnusedReturnedPence)} back to balance` : ""}${order.storeCreditRestored ? " · credit given back" : ""}`);
+    const others = [...referralEarnings.entries()]
+      .filter(([other, c]) => other !== code && c?.oneTime && String(c.owner || "").replace(/^@/, "") === ownerId)
+      .map(([other, c]) => `${other}: ${money(c.balancePence)}${c.used ? " (used/removed)" : " (active)"}`);
+    const lines = [
+      `🔎 ${code}`,
+      ``,
+      `Owner: ${handle ? "@" + handle : "?"} (${ownerId || "?"})`,
+      `Value now: ${money(record.balancePence)}`,
+      `Status: ${status}`,
+      `Created: ${record.createdAt ? record.createdAt.slice(0, 16).replace("T", " ") : "before tracking started"}`,
+      record.mergedFrom?.length ? `Made by merging: ${record.mergedFrom.join(", ")}` : "",
+      ``,
+      `Orders that used it:`,
+      onOrders.length ? onOrders.join("\n") : "none",
+      ``,
+      `Their other codes:`,
+      others.length ? others.join("\n") : "none",
+      ``,
+      `Their balance: ${money(getCustomerCredit(ownerId))}`
+    ].filter(line => line !== "");
+    return safeSendMessage(msg.chat.id, lines.join("\n").replace(/\n(Orders that used it:|Their other codes:|Their balance:)/g, "\n\n$1"));
+  });
+
   bot.onText(
     /^\/myearnings(?:@\w+)?$/i,
     async msg => {
@@ -8462,6 +8503,8 @@ The review has been removed.`,
         );
       }
 
+      // Remove asks first: return the value to the customer's balance, or
+      // delete it outright (for a duplicate or a code made by mistake).
       if (data.startsWith("admin_credit_remove:")) {
         if (!isAdmin(q.from?.id)) return;
         const code = normaliseCode(data.slice("admin_credit_remove:".length));
@@ -8471,21 +8514,42 @@ The review has been removed.`,
             reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
           });
         }
-        // The code stops working; its value goes back to the owner's balance
-        // so they can redeem a fresh code.
+        const amount = Number(record.balancePence || 0);
+        return safeSendMessage(chatId, `🗑 Remove ${code} (${money(amount)})?\n\nReturn: the code stops working and ${money(amount)} goes back on the customer's balance.\nDelete: the code stops working and the ${money(amount)} is gone (use this for a duplicate).`, {
+          reply_markup: { inline_keyboard: [
+            [{ text: `↩️ Remove and return ${money(amount)}`, callback_data: `admin_credit_refund:${code}` }],
+            [{ text: `🗑 Delete, don't return it`, callback_data: `admin_credit_void:${code}` }],
+            [{ text: "Cancel", callback_data: "admin_credit_view" }]
+          ] }
+        });
+      }
+
+      if (data.startsWith("admin_credit_refund:") || data.startsWith("admin_credit_void:")) {
+        if (!isAdmin(q.from?.id)) return;
+        const refund = data.startsWith("admin_credit_refund:");
+        const code = normaliseCode(data.slice(data.indexOf(":") + 1));
+        const record = referralEarnings.get(code);
+        if (!record || !record.oneTime || record.used) {
+          return safeSendMessage(chatId, `${code} is already used or removed.`, {
+            reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
+          });
+        }
         const ownerId = String(record.owner || "").replace(/^@/, "");
         const amount = Number(record.balancePence || 0);
         const isTelegramId = /^\d+$/.test(ownerId);
-        if (amount > 0 && isTelegramId) addCustomerCredit(ownerId, amount);
+        const returned = refund && amount > 0 && isTelegramId;
+        if (returned) addCustomerCredit(ownerId, amount);
         record.used = true;
         record.removedAt = new Date().toISOString();
         record.removedBy = String(q.from?.id || "");
+        record.removedHow = returned ? "returned to balance" : "deleted";
+        record.removedPence = amount;
         record.balancePence = 0;
         saveReferralEarnings(code, record);
         if (isTelegramId && getMetaValue("creditcode:" + ownerId) === code) setMetaValue("creditcode:" + ownerId, "");
         return safeSendMessage(
           chatId,
-          `🗑 ${code} removed.${amount > 0 && isTelegramId ? ` ${money(amount)} is back on the customer's balance.` : ""}`,
+          returned ? `↩️ ${code} removed. ${money(amount)} is back on the customer's balance.` : `🗑 ${code} deleted. ${money(amount)} removed.`,
           { reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }], [{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] } }
         );
       }
