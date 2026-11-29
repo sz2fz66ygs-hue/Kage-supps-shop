@@ -236,13 +236,19 @@ never enough.
 
 ## Deals
 
-- **10% store-wide** applies automatically (5% on items that are already in a
-  promotion or BOGO, 10% on everything else). An affiliate code replaces it.
-- **BOGO half price** on Pouches (Research Compounds), Orals, Oils and
-  Peptides (not peptide supplies such as BAC water). Within each group, items
-  are paired from the most expensive down and the cheaper item of each pair is
-  half price. Items already in an admin promotion are left out of BOGO.
-- Admin promotions (Promotions Manager in the bot) stack with the 10%.
+- **10% store-wide** applies automatically: 5% on items that are in a
+  promotion, 10% on everything else. An affiliate code replaces it.
+- **Promotions** are created in the bot (Admin → Promotions Manager) and stack
+  with the 10%. There are no built-in deals in the code.
+- **Buy 2, cheapest half price** is a promotion type. Choose it from the type
+  buttons, or describe it in plain words, e.g. `half price on oils`. Items are
+  grouped from the most expensive down and the cheapest in each pair is half
+  price (4 items = 2 half price). An existing promotion can be switched to it
+  with Edit → `type` → `half`.
+- When creating or editing a promotion you can send a category instead of IDs:
+  `pouches` (Research Compounds), `orals`, `oils`, `peps` (not BAC water and
+  other supplies), `pharma` or `all`.
+- Store credit codes never stack with promotions, the 10% or affiliate codes.
 
 ## Store credit
 

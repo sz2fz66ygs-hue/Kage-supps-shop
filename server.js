@@ -157,49 +157,24 @@ function getEffectivePricePence(product, getPriceOverride) {
  * One product, one active promo — guaranteed by conflict checks —
  * so discounts are summed, never stacked on the same unit.
  */
-/**
- * BOGO half price: within each group, items are paired from the most
- * expensive down and the cheaper item of every pair is half price
- * (2 items → 1 half price, 4 items → 2 half price, 3 items → 1).
- * Groups follow the catalogue's categories, so this keeps working when
- * product IDs change. Products already in an active admin promotion are
- * left out so the two never stack on the same item.
- */
-const BOGO_GROUPS = [
-  { name: "Pouches", match: product => product.category === "Research Compounds" },
-  { name: "Orals", match: product => product.category === "Orals" },
-  { name: "Oils", match: product => product.category === "Oils" },
-  { name: "Peptides", match: product => product.category === "Peps" && product.section !== "Supplies" }
-];
-
-function calculateBogoDeals(lineItems, excludedIds = new Set()) {
-  const applied = [];
-  let total = 0;
-  for (const group of BOGO_GROUPS) {
-    const units = [];
-    for (const item of lineItems || []) {
-      const id = Number(item.id);
-      const product = productsById.get(id);
-      if (!product || excludedIds.has(id) || !group.match(product)) continue;
-      const price = Number(item.pricePence || 0);
-      for (let i = 0; i < Number(item.quantity || 0); i += 1) units.push({ id, price });
-    }
-    if (units.length < 2) continue;
-    units.sort((x, y) => y.price - x.price);
-    let discount = 0;
-    const ids = new Set();
-    for (let i = 1; i < units.length; i += 2) {
-      discount += Math.round(units[i].price / 2);
-      ids.add(units[i - 1].id);
-      ids.add(units[i].id);
-    }
-    if (discount > 0) {
-      total += discount;
-      applied.push({ name: `BOGO half price · ${group.name}`, type: "bogo", discountPence: discount, productIds: [...ids] });
-    }
-  }
-  return { total, applied };
+// Words an admin can use instead of product IDs when creating a promotion.
+// Matching by category keeps promotions working when product IDs change.
+function productIdsForCategoryWord(word) {
+  const w = String(word || "").trim().toLowerCase();
+  const matches = product => {
+    const category = String(product.category || "").toLowerCase();
+    if (w === "all") return true;
+    if (w === "pouches" || w === "pouch") return category === "research compounds" || /pouch/i.test(`${product.name} ${product.subtitle || ""}`);
+    if (w === "peps" || w === "peptides" || w === "peptide") return category === "peps" && product.section !== "Supplies";
+    if (w === "orals" || w === "oral") return category === "orals";
+    if (w === "oils" || w === "oil") return category === "oils";
+    if (w === "pharma") return category === "pharma";
+    return false;
+  };
+  return [...productsById.values()].filter(matches).map(product => Number(product.id));
 }
+
+const CATEGORY_WORDS = ["all", "pouches", "pouch", "peps", "peptides", "peptide", "orals", "oral", "oils", "oil", "pharma"];
 
 function calculatePromotionDiscount(lineItems, promotions, telegramId) {
   const active = (promotions || []).filter(promo => promo.active);
@@ -233,7 +208,18 @@ function calculatePromotionDiscount(lineItems, promotions, telegramId) {
     let discount = 0;
     let bundles = 0;
 
-    if (promo.type === "cheapest_free") {
+    if (promo.type === "cheapest_half") {
+      // Buy N (default 2): items are grouped from the most expensive down and
+      // the cheapest item in each complete group is half price.
+      const need = Math.max(2, Number(promo.requiredQuantity || 2));
+      const groups = Math.floor(units.length / need);
+      if (!groups) continue;
+      const sorted = units.slice().sort((a, b) => b.pricePence - a.pricePence);
+      for (let g = 0; g < groups; g += 1) {
+        discount += Math.round(sorted[g * need + need - 1].pricePence / 2);
+      }
+      bundles = groups;
+    } else if (promo.type === "cheapest_free") {
       const need = Math.max(2, Number(promo.requiredQuantity || 3));
       const groups = Math.floor(units.length / need);
       if (!groups) continue;
@@ -328,7 +314,13 @@ function formatPromotion(promo, money) {
   const status = promo.active ? "🟢 ACTIVE" : "🔴 PAUSED";
   let rule = "";
 
-  if (promo.type === "fixed_bundle") {
+  if (promo.type === "cheapest_half") {
+    rule = `Buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`;
+  } else if (promo.type === "cheapest_free") {
+    rule = `Buy ${Math.max(2, Number(promo.requiredQuantity || 3))}, cheapest free`;
+  } else if (promo.type === "multibuy") {
+    rule = "2nd 15% off, 3 or more 20% off";
+  } else if (promo.type === "fixed_bundle") {
     rule = `${promo.requiredQuantity} for ${money(promo.bundlePricePence)}`;
   } else if (promo.type === "fixed_amount") {
     rule = `${money(promo.discountPence)} off each eligible unit`;
@@ -1909,7 +1901,9 @@ app.get("/api/admin/promotions", (req, res) => {
     name: promo.name,
     active: Boolean(promo.active),
     type: promo.type,
-    rule: promo.type === "fixed_bundle"
+    rule: promo.type === "cheapest_half"
+      ? `Buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`
+      : promo.type === "fixed_bundle"
       ? `${promo.requiredQuantity} for £${(Number(promo.bundlePricePence || 0) / 100).toFixed(2)}`
       : promo.type === "fixed_amount"
         ? `£${(Number(promo.discountPence || 0) / 100).toFixed(2)} off`
@@ -3201,6 +3195,8 @@ async function sendCustomerBroadcast(message) {
 }
 
 function promoOfferText(promo) {
+  if (promo.type === "cheapest_half") return `${promo.name}: buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`;
+  if (promo.type === "cheapest_free") return `${promo.name}: buy ${Math.max(2, Number(promo.requiredQuantity || 3))}, cheapest free`;
   if (promo.type === "fixed_bundle") return `${promo.name}: ${promo.requiredQuantity} for ${money(promo.bundlePricePence)}`;
   if (promo.type === "fixed_amount") return `${promo.name}: ${money(promo.discountPence)} off`;
   return `${promo.name}: ${promo.discountPercent}% off`;
@@ -4341,10 +4337,8 @@ function priceBasket(body, buyer) {
     promo.active && !(validAffiliate && promo.stackWithAffiliate === false)
   );
   const promotionResult = calculatePromotionDiscount(lineItems, promotions, buyer?.id);
-  const promoCovered = new Set(promotionResult.applied.flatMap(p => p.productIds || []).map(Number));
-  const bogo = calculateBogoDeals(lineItems, promoCovered);
-  let promotionDiscountPence = promotionResult.promotionDiscountPence + bogo.total;
-  const appliedPromotions = [...promotionResult.applied, ...bogo.applied];
+  let promotionDiscountPence = promotionResult.promotionDiscountPence;
+  const appliedPromotions = [...promotionResult.applied];
   const afterPromotion = Math.max(0, subtotalPence - promotionDiscountPence);
 
   let discountPence = 0;
@@ -4368,10 +4362,10 @@ function priceBasket(body, buyer) {
   const storewide = getStorewidePromo();
   if (!validAffiliate && isStorewidePromoLive(storewide)) {
     const rate = Number(storewide.discountPercent || 0) / 100;
-    // Promotion and BOGO items get half the rate; everything else the full rate.
+    // Items in a promotion get 5%; everything else gets 10%.
     const promoIds = new Set(appliedPromotions.flatMap(p => p.productIds || []).map(Number));
     const promoTotal = lineItems.filter(i => promoIds.has(i.id)).reduce((sum, i) => sum + i.lineTotalPence, 0);
-    const promoAfter = Math.max(0, promoTotal - promotionResult.promotionDiscountPence - bogo.total);
+    const promoAfter = Math.max(0, promoTotal - promotionResult.promotionDiscountPence);
     const otherAfter = Math.max(0, subtotalPence - promoTotal);
     storewideDiscountPence = Math.min(afterPromotion, Math.round(promoAfter * rate / 2 + otherAfter * rate));
     appliedStorewideCode = storewide.code;
@@ -6528,10 +6522,7 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     }
   );
 
-  bot.onText(/^\/website(?:@\w+)?$/i, async msg => {
-    if (!webAppUrl) return safeSendMessage(msg.chat.id, "Website URL is not set.");
-    return safeSendMessage(msg.chat.id, `🌐 Website\n\n${webAppUrl.replace(/\/$/, "")}/shop`);
-  });
+  // The website is on hold, so the bot no longer links to it (/website removed).
 
   /* =======================================================
      /ADMIN
@@ -8889,7 +8880,7 @@ Choose a period.`,
         pendingPromotionCreate.set(chatId, { stage: "describe" });
         return safeSendMessage(
           chatId,
-          `➕ CREATE PROMOTION\n\nType the deal in your own words, or send a name to build it step by step.\n\nExamples:\n10% off pouches\n2 for £60 on Dihexa\n15% off the second pouch, 20% off 3 or more\nspend £150 get 15% off\nbuy Test and Doomsday get 20% off`
+          `➕ CREATE PROMOTION\n\nType the deal in your own words, or send a name to build it step by step.\n\nExamples:\n10% off pouches\n2 for £60 on Dihexa\n15% off the second pouch, 20% off 3 or more\nspend £150 get 15% off\nbuy Test and Doomsday get 20% off\nhalf price on oils (buy 2, cheapest half price)`
         );
       }
 
@@ -8917,6 +8908,20 @@ Choose a period.`,
         const state = pendingPromotionCreate.get(chatId);
         if (!state || state.stage !== "type") return;
         state.type = data.replace("admin_promo_type_", "");
+        if (state.type === "cheapest_half") {
+          state.requiredQuantity = 2;
+          state.discountPercent = 50;
+          state.stage = "stack_deals";
+          pendingPromotionCreate.set(chatId, state);
+          return safeSendMessage(chatId, "Set: buy 2, the cheapest is half price (4 items = 2 half price).\n\nStack this with other deals on the same products?", {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: "Yes, stack deals", callback_data: "admin_promo_stack_deals_yes" },
+                { text: "No, best deal only", callback_data: "admin_promo_stack_deals_no" }
+              ]]
+            }
+          });
+        }
         if (state.type === "multibuy") {
           state.requiredQuantity = 2;
           state.discountPercent = 15;
@@ -11316,17 +11321,19 @@ function parseFreeTextDeal(text) {
   const lower = raw.toLowerCase();
   const name = raw.slice(0, 80);
   const idsFor = word => {
-    if (word === "all") return [...productsById.keys()];
-    if (word === "pouches") return [210, 211, 212, 213, 214, 431, 432, 434, 435, 436, 454, 455, 456, 457, 458, 459, 460, 461, 462, 471];
-    if (["orals", "oils", "pharma", "peps"].includes(word)) {
-      return [...productsById.values()]
-        .filter(product => String(product.category || "").toLowerCase() === word || (word === "pouches" && /pouch/i.test(`${product.name} ${product.subtitle || ""}`)))
-        .map(product => Number(product.id));
-    }
+    const w = String(word || "").trim().toLowerCase();
+    if (CATEGORY_WORDS.includes(w)) return productIdsForCategoryWord(w);
     return [...productsById.values()]
-      .filter(product => String(product.name || "").toLowerCase().includes(word))
+      .filter(product => String(product.name || "").toLowerCase().includes(w))
       .map(product => Number(product.id));
   };
+  const categoryIn = () => CATEGORY_WORDS.find(word => word !== "all" && new RegExp(`\\b${word}\\b`).test(lower)) || "all";
+
+  if (/half\s*price|bogo|buy\s*one\s*get\s*one|b1g1|2nd\s*half|second\s*half/.test(lower)) {
+    const target = lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim();
+    const word = target && !CATEGORY_WORDS.includes(target) && idsFor(target).length ? target : categoryIn();
+    return { kind: "cheapest_half", name, productIds: idsFor(word), requiredQuantity: 2, discountPercent: 50 };
+  }
 
   if (/spend\s*£?\s*(\d+)/i.test(lower) && /(\d+)\s*%/.test(lower)) {
     const min = Number(lower.match(/spend\s*£?\s*(\d+)/i)[1]);
@@ -11335,7 +11342,7 @@ function parseFreeTextDeal(text) {
   }
 
   if (/second|multi.?buy|3 or more|3\+|3rd/.test(lower)) {
-    const target = /pouch/.test(lower) ? "pouches" : (lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || "all");
+    const target = /pouch/.test(lower) ? "pouches" : (lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || categoryIn());
     return { kind: "multibuy", name, productIds: idsFor(target) };
   }
 
@@ -11366,7 +11373,9 @@ function parseFreeTextDeal(text) {
             return safeSendMessage(chatId, `Product IDs for ${state.name}.\n\nSend IDs, a category, or all.\n\nExamples:\n301, 302\npouches\noils\nall`);
           }
           if (deal.kind === "spend") {
-            setMetaValue("spend_threshold", JSON.stringify({ active: true, minPence: deal.minPence, percent: deal.percent }));
+            setMetaValue("spendThreshold:active", "true");
+            setMetaValue("spendThreshold:minPence", String(deal.minPence));
+            setMetaValue("spendThreshold:percent", String(deal.percent));
             pendingPromotionCreate.delete(chatId);
             return safeSendMessage(chatId, `✅ Spend deal set.\n\nSpend ${money(deal.minPence)} get ${deal.percent}% off.`);
           }
@@ -11374,7 +11383,7 @@ function parseFreeTextDeal(text) {
             name: deal.name,
             type: deal.kind === "bundle" ? "fixed_bundle" : deal.kind,
             productIds: deal.productIds || [],
-            requiredQuantity: deal.requiredQuantity || (deal.kind === "multibuy" ? 2 : 1),
+            requiredQuantity: deal.requiredQuantity || (deal.kind === "multibuy" || deal.kind === "cheapest_half" ? 2 : 1),
             discountPercent: deal.discountPercent || (deal.kind === "multibuy" ? 15 : 0),
             discountPence: 0,
             bundlePricePence: deal.bundlePricePence || 0,
@@ -11403,10 +11412,8 @@ function parseFreeTextDeal(text) {
           let productIds = [];
           if (raw === "all") {
             productIds = [...productsById.keys()];
-          } else if (["pouches", "orals", "oils", "pharma", "peps"].includes(raw)) {
-            productIds = [...productsById.values()]
-              .filter(product => String(product.category || "").toLowerCase() === raw || (raw === "pouches" && /pouch/i.test(`${product.name} ${product.subtitle || ""}`)))
-              .map(product => Number(product.id));
+          } else if (CATEGORY_WORDS.includes(raw)) {
+            productIds = productIdsForCategoryWord(raw);
           } else {
             productIds = parseProductIds(text);
           }
@@ -11429,6 +11436,7 @@ function parseFreeTextDeal(text) {
                 [{ text: "Multi-buy (2nd 15% / 3+ 20%)", callback_data: "admin_promo_type_multibuy" }],
                 [{ text: "Fixed amount off", callback_data: "admin_promo_type_fixed_amount" }],
                 [{ text: "Fixed bundle price", callback_data: "admin_promo_type_fixed_bundle" }],
+                [{ text: "Buy 2, cheapest half price", callback_data: "admin_promo_type_cheapest_half" }],
                 [{ text: "Buy 3 cheapest free", callback_data: "admin_promo_type_cheapest_free" }]
               ]
             }
@@ -11568,18 +11576,24 @@ function parseFreeTextDeal(text) {
           pendingPromotionEdit.set(chatId, state);
           return safeSendMessage(
             chatId,
-            `${formatPromotion(promo, money)}\n\nWhat should change?\n\nReply with one of:\nname\nproducts\npercent\nqty\nprice\nstack`
+            `${formatPromotion(promo, money)}\n\nWhat should change?\n\nReply with one of:\nname\nproducts\npercent\nqty\nprice\nstack\ntype`
           );
         }
 
         if (state.stage === "field") {
           const field = text.toLowerCase();
-          if (!["name", "products", "percent", "qty", "price", "stack"].includes(field)) {
-            return safeSendMessage(chatId, "Reply with name, products, percent, qty, price, or stack.");
+          if (!["name", "products", "percent", "qty", "price", "stack", "type"].includes(field)) {
+            return safeSendMessage(chatId, "Reply with name, products, percent, qty, price, stack, or type.");
           }
           state.stage = "value";
           state.field = field;
           pendingPromotionEdit.set(chatId, state);
+          if (field === "type") {
+            return safeSendMessage(chatId, "Send the new type:\n\nhalf — buy 2, cheapest half price\nfree — buy 3, cheapest free\nmultibuy — 2nd 15% / 3+ 20%\npercent — % off each item");
+          }
+          if (field === "products") {
+            return safeSendMessage(chatId, "Send product IDs, or a category: pouches, orals, oils, peps, pharma, all.");
+          }
           return safeSendMessage(chatId, `Send the new ${field}.`);
         }
 
@@ -11592,8 +11606,24 @@ function parseFreeTextDeal(text) {
 
           if (state.field === "name") promo.name = text.slice(0, 80);
 
+          if (state.field === "type") {
+            const word = text.trim().toLowerCase();
+            const types = { half: "cheapest_half", free: "cheapest_free", multibuy: "multibuy", percent: "percent" };
+            if (!types[word]) return safeSendMessage(chatId, "Reply half, free, multibuy or percent.");
+            promo.type = types[word];
+            if (promo.type === "cheapest_half") promo.requiredQuantity = Math.max(2, Number(promo.requiredQuantity || 2));
+            if (promo.type === "cheapest_free") promo.requiredQuantity = Math.max(2, Number(promo.requiredQuantity || 3));
+            if (promo.type === "multibuy") promo.requiredQuantity = 2;
+            if (promo.type === "percent" && !(Number(promo.discountPercent) > 0)) {
+              promotionsApi.savePromotion(promo);
+              pendingPromotionEdit.delete(chatId);
+              return safeSendMessage(chatId, `✅ #${promo.id} is now a percent promotion, but it has no percent yet. Edit it again and choose percent.`);
+            }
+          }
+
           if (state.field === "products") {
-            const productIds = parseProductIds(text);
+            const word = text.trim().toLowerCase();
+            const productIds = CATEGORY_WORDS.includes(word) ? productIdsForCategoryWord(word) : parseProductIds(text);
             const missing = productIds.filter(id => !productsById.has(id));
             if (!productIds.length || missing.length) {
               return safeSendMessage(

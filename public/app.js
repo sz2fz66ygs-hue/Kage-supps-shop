@@ -989,7 +989,13 @@ function calculatePromotionDiscount(lineItems, promotions) {
     const required = Math.max(1, Number(promo.requiredQuantity || 1));
     let discount = 0;
 
-    if (promo.type === "fixed_bundle") {
+    if (promo.type === "cheapest_half") {
+      const need = Math.max(2, Number(promo.requiredQuantity || 2));
+      const groups = Math.floor(units.length / need);
+      if (!groups) continue;
+      const sorted = units.slice().sort((a, b) => b.pricePence - a.pricePence);
+      for (let g = 0; g < groups; g += 1) discount += Math.round(sorted[g * need + need - 1].pricePence / 2);
+    } else if (promo.type === "fixed_bundle") {
       const bundles = Math.floor(units.length / required);
       if (!bundles) continue;
       const bundleUnits = units.slice().sort((a, b) => b.pricePence - a.pricePence).slice(0, bundles * required);
@@ -1014,7 +1020,7 @@ function calculatePromotionDiscount(lineItems, promotions) {
         id: promo.id,
         name: promo.name,
         discountPence: discount,
-        productIds: [...eligibleIds]
+        productIds: [...new Set(units.map(unit => unit.id))]
       });
     }
   }
