@@ -2808,6 +2808,24 @@ if (getMetaValue("storewidePromo:discountPercent") === null) {
 }
 // The on/off state is only seeded when missing, so the admin toggle survives
 // restarts and redeploys.
+// One-off repair: switch back on promotions that were paused automatically
+// by the "One buyer only" setting after a sale. Promotions paused by hand
+// are left alone (they have no usedByOrderId).
+if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
+  let restored = 0;
+  for (const promo of promotionsApi.loadPromotions()) {
+    if (!promo.active && promo.usedByOrderId) {
+      promo.active = true;
+      promo.reactivatedAfterAutoPause = new Date().toISOString();
+      delete promo.usedByOrderId;
+      promotionsApi.savePromotion(promo);
+      restored += 1;
+    }
+  }
+  if (restored) console.log(`Promotions: switched ${restored} automatically paused promotion(s) back on`);
+  setMetaValue("fix:onebuyer_autopause_v1", "done");
+}
+
 if (getMetaValue("storewidePromo:active") === null) {
   setMetaValue("storewidePromo:active", STOREWIDE_PROMO_DEFAULTS.active ? "true" : "false");
 }
@@ -3998,15 +4016,9 @@ async function markOrderPaid(order) {
   if (recovered) order.recoveredAfterExpiry = true;
   saveOrder(order);
 
-  for (const applied of order.appliedPromotions || []) {
-    if (!applied?.id) continue;
-    const promo = promotionsApi.getPromotion(applied.id);
-    if (promo?.oneBuyer && !promo.usedByOrderId) {
-      promo.usedByOrderId = order.orderId;
-      promo.active = false;
-      promotionsApi.savePromotion(promo);
-    }
-  }
+  // Paying for an order never switches a promotion off. (The "One buyer
+  // only" setting used to pause the promotion here, which stopped live
+  // promotions working after their first sale.)
 
   if (order.referralCommissionPence > 0 && !order.referralCredited) {
     creditReferralForOrder(order);
