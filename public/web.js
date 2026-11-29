@@ -1171,8 +1171,7 @@ function reportBasket() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      telegramId: telegramUser?.id || "",
-      username: telegramUser?.username || "",
+      initData: tg?.initData || "",
       name: telegramUser?.first_name || "",
       items
     })
@@ -2009,7 +2008,7 @@ async function applyStoreCredit() {
   try {
     const res =
       await fetch(
-        `/api/referral-codes/${encodeURIComponent(code)}/earnings?username=${encodeURIComponent(telegramUser?.username || "")}`
+        `/api/referral-codes/${encodeURIComponent(code)}/earnings?initData=${encodeURIComponent(tg?.initData || "")}`
       );
 
     const data =

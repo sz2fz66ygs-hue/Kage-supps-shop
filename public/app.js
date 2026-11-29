@@ -162,6 +162,55 @@ let appliedStorewideCode = null;
 let appliedStoreCredit = null;
 let livePromotions = [];
 let spendThresholdPromo = { active: false, minPence: 15000, percent: 15 };
+let storewideLive = false;
+
+/* The server prices every basket with the same code it uses to create the
+   order. The basket shows that quote, so the total on screen is the total
+   charged. Local maths is only used for the instant first paint. */
+let serverQuote = null;
+let serverQuoteKey = "";
+let pendingQuoteKey = "";
+let quoteTimer = null;
+
+function quoteKeyFor(items) {
+  return JSON.stringify({
+    items,
+    discountCode: appliedCode?.code || "",
+    storeCreditCode: appliedStoreCredit?.code || "",
+    personalCreditPence: personalCreditPence || 0,
+    storewideLive
+  });
+}
+
+function currentServerQuote(items) {
+  if (!items.length) return null;
+  const key = quoteKeyFor(items);
+  if (key === serverQuoteKey) return serverQuote;
+  if (key !== pendingQuoteKey) {
+    pendingQuoteKey = key;
+    clearTimeout(quoteTimer);
+    quoteTimer = setTimeout(async () => {
+      try {
+        const res = await fetch("/api/basket-quote", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            items,
+            discountCode: appliedCode?.code || undefined,
+            storeCreditCode: appliedStoreCredit?.code || undefined,
+            personalCreditPence: personalCreditPence || 0,
+            initData: tg?.initData || undefined
+          })
+        });
+        if (pendingQuoteKey !== key) return;
+        serverQuote = res.ok ? await res.json() : null;
+        serverQuoteKey = key;
+        renderBasket();
+      } catch {}
+    }, 250);
+  }
+  return null;
+}
 
 let paymentCountdownTimer = null;
 
@@ -975,10 +1024,15 @@ function calculatePromotionDiscount(lineItems, promotions) {
 
 async function loadPromotions() {
   try {
-    const [promoRes, spendRes] = await Promise.all([
+    const [promoRes, spendRes, storewideRes] = await Promise.all([
       fetch("/api/promotions", { cache: "no-store" }),
-      fetch("/api/spend-threshold", { cache: "no-store" })
+      fetch("/api/spend-threshold", { cache: "no-store" }),
+      fetch("/api/storewide-promo", { cache: "no-store" })
     ]);
+    if (storewideRes.ok) {
+      const storewide = await storewideRes.json();
+      storewideLive = Boolean(storewide?.active);
+    }
     if (promoRes.ok) {
       const data = await promoRes.json();
       livePromotions = Array.isArray(data) ? data : [];
@@ -1150,7 +1204,7 @@ async function redeemStoreCredit() {
     const res = await fetch("/api/store-credit/redeem", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ telegramId: id.id, initData: tg?.initData, amountPence: amount })
+      body: JSON.stringify({ initData: tg?.initData, amountPence: amount })
     });
     const data = await res.json();
     if (!res.ok) { setStatus(data.error || "Could not redeem.", "error"); return; }
@@ -1168,7 +1222,7 @@ async function loadPersonalCredit() {
     return;
   }
   try {
-    const res = await fetch(`/api/store-credit?initData=${encodeURIComponent(tg?.initData || "")}&telegramId=${encodeURIComponent(id)}`);
+    const res = await fetch(`/api/store-credit?initData=${encodeURIComponent(tg?.initData || "")}`);
     const data = await res.json();
     personalCreditPence = Number(data.balancePence || 0);
     renderBasket();
@@ -1218,8 +1272,7 @@ function reportBasket() {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
-      telegramId: telegramUser?.id || "",
-      username: telegramUser?.username || "",
+      initData: tg?.initData || "",
       name: telegramUser?.first_name || "",
       items
     })
@@ -1307,13 +1360,13 @@ function renderBasket() {
       return true;
     });
 
-  const promotionResult =
+  let promotionResult =
     calculatePromotionDiscount(
       lineItems,
       promosForBasket
     );
 
-  const promotionDiscount = appliedStoreCredit ? 0 : promotionResult.promotionDiscountPence;
+  let promotionDiscount = appliedStoreCredit ? 0 : promotionResult.promotionDiscountPence;
   const afterPromotion = Math.max(0, subtotal - promotionDiscount);
 
   let spendThresholdDiscount = 0;
@@ -1321,23 +1374,44 @@ function renderBasket() {
     spendThresholdDiscount = Math.round(subtotal * (spendThresholdPromo.percent / 100));
   }
 
-  const affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
-  if (!appliedStorewideCode && !appliedStoreCredit) appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
+  let affiliateDiscount = appliedStoreCredit ? 0 : discountForSubtotal(afterPromotion);
+  // The store-wide promo never combines with an affiliate code or store credit.
+  if (appliedCode || appliedStoreCredit || !storewideLive) appliedStorewideCode = null;
+  else if (!appliedStorewideCode) appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
   const promoIds = new Set(promotionResult.applied.flatMap(p => p.productIds || []));
   const promoItemTotal = appliedStoreCredit ? 0 : lineItems.filter(item => promoIds.has(item.id)).reduce((s, i) => s + i.pricePence * i.quantity, 0);
   const promoAfter = Math.max(0, promoItemTotal - promotionDiscount);
   const nonPromoTotal = Math.max(0, subtotal - promoItemTotal);
-  const storewideDiscount = appliedStoreCredit ? 0 : Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10);
+  let storewideDiscount = appliedStorewideCode ? Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10) : 0;
 
-  const totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
+  let totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
   const afterCodes = Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount);
   const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal) : 0;
-  const personalCredit = appliedStoreCredit ? 0 : Math.min(personalCreditPence, afterCodes);
-  const credit = codeCredit + personalCredit;
+  let personalCredit = appliedStoreCredit ? 0 : Math.min(personalCreditPence, afterCodes);
+  let credit = codeCredit + personalCredit;
 
-  const totalBeforeShipping = appliedStoreCredit
+  let totalBeforeShipping = appliedStoreCredit
     ? Math.max(0, subtotal - credit)
-    : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount);
+    : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount - personalCredit);
+  let minimum = 5000;
+  // Same rule as the server: any store credit lifts the minimum.
+  let belowMinimum = credit <= 0 && totalBeforeShipping < minimum;
+
+  // Replace the estimate with the server's figures once they arrive.
+  const quote = currentServerQuote(lineItems.map(item => ({ id: item.id, quantity: item.quantity })));
+  if (quote) {
+    promotionDiscount = quote.promotionDiscountPence;
+    promotionResult = { promotionDiscountPence: quote.promotionDiscountPence, applied: quote.appliedPromotions || [] };
+    affiliateDiscount = quote.discountPence;
+    storewideDiscount = quote.storewideDiscountPence;
+    spendThresholdDiscount = quote.spendThresholdDiscountPence;
+    totalSavings = quote.totalSavingsPence;
+    credit = quote.storeCreditPence;
+    personalCredit = appliedStoreCredit ? 0 : quote.storeCreditPence;
+    totalBeforeShipping = quote.totalBeforeShippingPence;
+    minimum = quote.minimumPence;
+    belowMinimum = quote.belowMinimum;
+  }
 
   if (
     cartCount
@@ -1347,10 +1421,10 @@ function renderBasket() {
     const pill = document.getElementById("cartJump");
     if (pill) pill.classList.toggle("has-items", basketCount() > 0);
   }
-  const minimum = 5000;
-  const showMin = !appliedStoreCredit && basketCount() > 0 && totalBeforeShipping < minimum;
-  const percent = Math.min(100, Math.round((totalBeforeShipping / minimum) * 100));
-  const short = Math.max(0, minimum - totalBeforeShipping);
+  const showMin = basketCount() > 0 && belowMinimum;
+  const towardsMinimum = totalBeforeShipping + (appliedStoreCredit ? 0 : personalCredit);
+  const percent = minimum > 0 ? Math.min(100, Math.round((towardsMinimum / minimum) * 100)) : 100;
+  const short = Math.max(0, minimum - towardsMinimum);
 
   const minProgress = document.getElementById("minProgress");
   if (minProgress) minProgress.hidden = true;
@@ -1361,7 +1435,7 @@ function renderBasket() {
   if (minBar) {
     minBar.hidden = !showMin;
     if (showMin) {
-      if (minBarLabel) minBarLabel.textContent = `${money(short)} to £50`;
+      if (minBarLabel) minBarLabel.textContent = `${money(short)} to ${money(minimum)}`;
       if (minBarFill) minBarFill.style.width = `${percent}%`;
     }
   }
@@ -2048,7 +2122,7 @@ async function applyStoreCredit() {
   try {
     const res =
       await fetch(
-        `/api/store-credit-code/${encodeURIComponent(code)}?telegramId=${encodeURIComponent(getTelegramIdentity().id || "")}&username=${encodeURIComponent(getTelegramIdentity().username || "")}`
+        `/api/store-credit-code/${encodeURIComponent(code)}?initData=${encodeURIComponent(getTelegramIdentity().initData || "")}`
       );
 
     const data =
@@ -3286,7 +3360,6 @@ if (addressInput && !document.getElementById("phone")) {
 
 loadProducts();
 loadPersonalCredit();
-appliedStorewideCode = { code: "WEEKEND10", discountPercent: 10 };
 function fillTelegram() {
   const el = document.getElementById("telegramHandle");
   const note = document.getElementById("telegramNote");
@@ -3471,14 +3544,16 @@ document.getElementById("gateAdminLogin")?.addEventListener("click", async () =>
 async function loadMyOrders() {
   const el = document.getElementById("myOrdersList");
   if (!el) return;
-  const id = telegramUser?.id;
-  const username = telegramUser?.username || "";
-  if (!id && !username) {
+  if (!tg?.initData) {
     el.textContent = "Open from Telegram to see your orders.";
     return;
   }
   try {
-    const res = await fetch(`/api/my-orders?telegramId=${id || ""}&username=${encodeURIComponent(username)}`);
+    const res = await fetch(`/api/my-orders?initData=${encodeURIComponent(tg.initData)}`);
+    if (!res.ok) {
+      el.textContent = "Open from Telegram to see your orders.";
+      return;
+    }
     const list = await res.json();
     if (!list.length) {
       el.textContent = "No orders yet.";
@@ -3486,9 +3561,9 @@ async function loadMyOrders() {
     }
     el.innerHTML = list.map(o =>
       `<div style="padding:8px 0;border-bottom:1px solid #eee">
-        <strong>#${o.orderId}</strong> · £${(o.totalPence/100).toFixed(2)} · ${o.paymentStatus}
-        <div class="muted" style="font-size:13px">${(o.items||[]).join(", ")}</div>
-        ${o.address ? `<div class="muted" style="font-size:12px;margin-top:4px">${o.address.replace(/\n/g, ", ")}</div>` : ""}
+        <strong>#${escapeHtml(o.orderId)}</strong> · £${(o.totalPence/100).toFixed(2)} · ${escapeHtml(o.paymentStatus)}
+        <div class="muted" style="font-size:13px">${escapeHtml((o.items||[]).join(", "))}</div>
+        ${o.address ? `<div class="muted" style="font-size:12px;margin-top:4px">${escapeHtml(o.address.replace(/\n/g, ", "))}</div>` : ""}
       </div>`
     ).join("");
     if (list[0]?.address) {
@@ -3515,7 +3590,7 @@ document.addEventListener("click", async (e) => {
   }
   // Try affiliate
   try {
-    const res = await fetch("/api/referral-codes/" + encodeURIComponent(raw));
+    const res = await fetch("/api/discount-codes/" + encodeURIComponent(raw));
     if (res.ok) {
       document.getElementById("discountCode").value = raw;
       document.getElementById("applyDiscount")?.click();
@@ -3537,7 +3612,7 @@ window.applyCodeNow = async function() {
   if (raw.startsWith("SC")) {
     try {
       const id = getTelegramIdentity();
-      const res = await fetch("/api/store-credit-code/" + encodeURIComponent(raw) + "?telegramId=" + encodeURIComponent(id.id || "") + "&username=" + encodeURIComponent(id.username || ""));
+      const res = await fetch("/api/store-credit-code/" + encodeURIComponent(raw) + "?initData=" + encodeURIComponent(id.initData || ""));
       const data = await res.json();
       if (!res.ok) { if (msg) msg.textContent = data.error || "Code not found."; return; }
       appliedStoreCredit = { code: data.code, balancePence: Number(data.balancePence) };

@@ -38,16 +38,25 @@ variables, and redeploy.
 - ETH_RECEIVING_ADDRESS — your Ethereum wallet address, used to receive USDT (ERC-20) payments. Leave unset to disable crypto payment automation
 - ETHERSCAN_API_KEY — API key used to look up transactions on-chain
 - USDT_CONTRACT_ADDRESS (optional) — defaults to the mainnet USDT contract; only override where appropriate
-- PAYMENT_TOLERANCE_PENCE (default 10) — how many pence the confirmed payment value may differ from the order total and still auto-confirm
+- PAYMENT_TOLERANCE_USDT (default 1) — how far, in USDT, a payment may fall short of the quote and still auto-confirm. Overpayments are always accepted. (PAYMENT_TOLERANCE_PENCE is still read if PAYMENT_TOLERANCE_USDT is not set.)
 - MIN_CONFIRMATIONS (default 2) — block confirmations required before a payment is accepted
-- DATA_DIR (default `.`) — where the SQLite database file lives; point this at a Render Persistent Disk's mount path for data to survive redeploys
+- DATA_DIR (default `.`) — where the SQLite database and saved catalogue live; point this at a Render Persistent Disk's mount path for data to survive redeploys
+- ADMIN_PASSKEYS — **required for the /manage panel**. Comma-separated `phone:passphrase` pairs, e.g. `447700900001:a long memorable passphrase`. Passphrases need at least 12 characters and are stored hashed. Passkeys are no longer written in the code; any old plain-text passkeys are deleted on startup.
+- TRUST_PROXY (default 1) — how many reverse proxies sit in front of the app (Render: 1). Used so rate limits and bans apply per visitor, not to everyone at once.
+- INITDATA_MAX_AGE_HOURS (default 168) — how old a Telegram Mini App sign-in may be before the server stops trusting it
 
 ## Adding products
 
-Every product goes in `public/products.json` — it's the single source of
-truth: the storefront renders it and the server reads the exact same file to
-price/validate every order, so a client cannot submit its own price or exceed
-stock.
+Every product starts in `public/products.json`. The storefront and the server
+both price orders from the server's copy, so a client cannot submit its own
+price or exceed stock.
+
+Live stock is kept in the database and is **not** reset when the server
+restarts. Edits made through the admin tools are saved to
+`<DATA_DIR>/products.json`. To restock or change a product from the repo, edit
+its entry in `public/products.json` and redeploy: an entry that changed since
+the last deploy is applied, and if its `stock` number changed that becomes the
+live stock. Entries you did not touch keep their live stock.
 
 There's no separate display-only list; anything added here automatically gets
 add/remove-to-basket controls.
@@ -219,7 +228,11 @@ This makes:
 more reliable.
 
 Orders placed outside a real Telegram Mini App session can fall back to the
-typed username.
+typed username for delivery messages, but anything involving money or personal
+data — spending store credit, redeeming credit codes, referral credit, the
+My Orders list, adding items to an order — only works with a verified Telegram
+sign-in (the signed `initData`) or a website session. A typed username or ID is
+never enough.
 
 ## Store credit
 
@@ -319,6 +332,10 @@ The server checks the transaction and confirms:
 
 If the checks succeed, the order is marked paid and shipping details plus the
 item list are sent to `ADMIN_TELEGRAM_ID`.
+
+The check also rejects transfers made before the order was placed. Each hash
+can only pay one order; if a second order submits a hash that is already used,
+the admins are alerted so they can confirm who really paid before dispatching.
 
 ## Support and My Orders
 

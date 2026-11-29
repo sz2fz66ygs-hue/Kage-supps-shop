@@ -1,6 +1,9 @@
 const tokenKey = "kage_admin_token";
 const message = document.querySelector("#message");
 const money = v => `£${Number(v || 0).toFixed(2)}`;
+// Everything shown here can come from customers (names, addresses, user agents),
+// so it is always escaped before going into innerHTML.
+const esc = v => String(v ?? "").replace(/[&<>"'`]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" })[c]);
 
 function showPanel(name) {
   document.querySelectorAll(".panel").forEach(p => p.classList.toggle("active", p.id === name));
@@ -77,17 +80,17 @@ async function loadProducts() {
   const products = await res.json();
   document.querySelector("#productList").innerHTML = products.map(p => `
     <article class="slip">
-      <strong>#${p.id} · ${p.name}</strong>
-      <div class="muted">${p.category} · stock ${p.stock} · ${money(p.pricePence/100)}</div>
-      <button data-edit="${p.id}" type="button">Edit</button>
-      <button data-del="${p.id}" type="button" style="color:#a5362f">Delete</button>
-      <div class="product-editor" id="ed-${p.id}" hidden>
-        <input data-f="name" value="${p.name||""}">
-        <input data-f="category" value="${p.category||""}">
-        <input data-f="stock" type="number" value="${p.stock||0}">
+      <strong>#${esc(p.id)} · ${esc(p.name)}</strong>
+      <div class="muted">${esc(p.category)} · stock ${esc(p.stock)} · ${money(p.pricePence/100)}</div>
+      <button data-edit="${esc(p.id)}" type="button">Edit</button>
+      <button data-del="${esc(p.id)}" type="button" style="color:#a5362f">Delete</button>
+      <div class="product-editor" id="ed-${esc(p.id)}" hidden>
+        <input data-f="name" value="${esc(p.name)}">
+        <input data-f="category" value="${esc(p.category)}">
+        <input data-f="stock" type="number" value="${esc(p.stock||0)}">
         <input data-f="price" type="number" step="0.01" value="${((p.pricePence||0)/100).toFixed(2)}">
-        <textarea data-f="subtitle">${p.subtitle||""}</textarea>
-        <button class="gold-btn" data-save="${p.id}" type="button">Save</button>
+        <textarea data-f="subtitle">${esc(p.subtitle)}</textarea>
+        <button class="gold-btn" data-save="${esc(p.id)}" type="button">Save</button>
       </div>
     </article>
   `).join("") || "<p>No products.</p>";
@@ -142,10 +145,10 @@ async function loadOrders() {
   const list = await res.json();
   document.querySelector("#orderList").innerHTML = list.map(o => `
     <article class="row">
-      <strong>#${o.orderId}</strong>
-      <div><strong>${o.customerName||""}</strong><div class="muted">${o.paymentStatus} · ${o.fulfilmentStatus}</div></div>
+      <strong>#${esc(o.orderId)}</strong>
+      <div><strong>${esc(o.customerName)}</strong><div class="muted">${esc(o.paymentStatus)} · ${esc(o.fulfilmentStatus)}</div></div>
       <strong>${money(o.total)}</strong>
-      ${o.paymentStatus !== "paid" ? `<button data-paid="${o.orderId}" type="button">Mark paid</button>` : ""}
+      ${o.paymentStatus !== "paid" ? `<button data-paid="${esc(o.orderId)}" type="button">Mark paid</button>` : ""}
     </article>
   `).join("") || "<p>No orders.</p>";
   document.querySelectorAll("[data-paid]").forEach(b => b.onclick = () => markPaid(b.dataset.paid));
@@ -157,9 +160,9 @@ async function loadCustomers() {
   const rows = await res.json();
   document.querySelector("#customerList").innerHTML = rows.map(c => `
     <article class="row">
-      <strong>${c.phone || c.telegram || c.id}</strong>
-      <div class="muted">${c.verified ? "Verified" : "Pending"} · ${c.method||""}</div>
-      <button data-verify="${c.id}" type="button">${c.verified ? "Unverify" : "Verify"}</button>
+      <strong>${esc(c.phone || c.telegram || c.id)}</strong>
+      <div class="muted">${c.verified ? "Verified" : "Pending"} · ${esc(c.method)}</div>
+      <button data-verify="${esc(c.id)}" type="button">${c.verified ? "Unverify" : "Verify"}</button>
     </article>
   `).join("") || "<p>No customers yet.</p>";
   document.querySelectorAll("[data-verify]").forEach(b => b.onclick = () => toggleVerify(b.dataset.verify));
@@ -216,7 +219,7 @@ async function loadPromos() {
   const res = await fetch("/api/admin/promotions", { headers: authHeaders() });
   if (!res.ok) return;
   const promos = await res.json();
-  document.querySelector("#promoList").innerHTML = promos.map(p => `<article class="row"><strong>${p.name||p.code}</strong><div class="muted">${p.active?"Active":"Paused"}</div></article>`).join("") || "<p>No promotions.</p>";
+  document.querySelector("#promoList").innerHTML = promos.map(p => `<article class="row"><strong>${esc(p.name||p.code)}</strong><div class="muted">${p.active?"Active":"Paused"}</div></article>`).join("") || "<p>No promotions.</p>";
 }
 
 async function loadRaw() {
@@ -249,9 +252,9 @@ async function loadAdmins() {
   const rows = await res.json();
   document.querySelector("#adminList").innerHTML = rows.map(a => `
     <article class="row">
-      <strong>${a.phone}</strong>
+      <strong>${esc(a.phone)}</strong>
       <div class="muted">Admin</div>
-      <button data-remove-admin="${a.phone}" type="button" style="color:#a5362f">Remove</button>
+      <button data-remove-admin="${esc(a.phone)}" type="button" style="color:#a5362f">Remove</button>
     </article>
   `).join("") || "<p>No admins yet.</p>";
   document.querySelectorAll("[data-remove-admin]").forEach(b => b.onclick = () => removeAdmin(b.dataset.removeAdmin));
@@ -300,8 +303,8 @@ async function loadSecurity() {
   const rows = await res.json();
   document.querySelector("#securityLog").innerHTML = rows.map(r => `
     <article class="row">
-      <strong>${r.ip || "unknown"}</strong>
-      <div class="muted">${r.reason} · ${r.path}<br>${(r.ua || "").slice(0, 80)}</div>
+      <strong>${esc(r.ip || "unknown")}</strong>
+      <div class="muted">${esc(r.reason)} · ${esc(r.path)}<br>${esc((r.ua || "").slice(0, 80))}</div>
       <span class="muted">${new Date(r.time).toLocaleString()}</span>
     </article>
   `).join("") || "<p>No blocked requests yet.</p>";
