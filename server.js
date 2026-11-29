@@ -2216,15 +2216,13 @@ async function sendLabelParts(chatId, order) {
   const itemLines = formatOrderItems(order.items);
   const tracking = order.trackingNumber ? `Tracking: ${order.trackingNumber}` : "";
 
+  // Label on its own, with blank lines around it, so it copies cleanly.
   const note = [
-    `📦 Order #${order.orderId}`,
-    "",
+    `📦 Order #${order.orderId}${tg ? ` · ${tg}` : ""}`,
     shippingLabel(order),
-    tg,
-    "",
     itemLines,
     tracking
-  ].filter(line => line !== undefined && line !== null && line !== "").join("\n");
+  ].filter(Boolean).join("\n\n");
 
   await safeSendMessage(chatId, note, {
     reply_markup: {
@@ -3971,7 +3969,7 @@ async function submitTransactionHash(order, transactionId) {
   await notifyAdmins(
     autoPaid
       ? `✅ PAYMENT AUTO APPROVED\n\nOrder #${order.orderId}\n${order.customerName}\n${check.received.toFixed(2)} USDT matched ${check.expected}\n${hash}`
-      : `💳 PAYMENT SUBMITTED\n\nOrder:\n#${order.orderId}\n\nCustomer:\n${order.customerName}\n\n📍 Delivery Address:\n${order.address}\n\nExpected total:\n${money(order.totalPence)}\n\nTransaction:\n${hash}\n\nAuto check: ${check?.reason || "not checked"}`,
+      : `💳 PAYMENT SUBMITTED\n\nOrder:\n#${order.orderId}\n\nCustomer:\n${shippingName(order)}\n\n📍 Shipping label:\n${shippingLabel(order)}\n\nExpected total:\n${money(order.totalPence)}\n\nTransaction:\n${hash}\n\nAuto check: ${check?.reason || "not checked"}`,
     autoPaid ? undefined : { reply_markup: { inline_keyboard: [[{ text: "✅ Mark paid", callback_data: `admin_paid_${order.orderId}` }]] } }
   );
 
@@ -4790,15 +4788,15 @@ Order:
 #${orderId}
 
 Customer:
-${order.customerName}
+${shippingName(order)}
 
 Telegram:
 ${order.telegramUsername ? order.telegramUsername : "Not supplied"}
 ID: ${order.telegramId || "—"}
 Name: ${order.telegramName || order.customerName || "—"}
 
-📍 DELIVERY ADDRESS:
-${order.address}
+📍 SHIPPING LABEL:
+${shippingLabel(order)}
 
 Items:
 ${itemLines}
@@ -8026,7 +8024,7 @@ ${productLines || "No activity in the last 7 days."}`
         const order = orders.get(Number(data.replace("copyorder_", "")));
         if (!order) return;
         const items = (order.items || []).map(formatOrderItem).join("\n") || "No items";
-        const text = `#${order.orderId}\n${order.customerName || ""}\n\n${items}\n\n${money(order.totalPence)}`;
+        const text = `#${order.orderId}\n${shippingName(order)}\n\n${items}\n\n${money(order.totalPence)}`;
         return safeSendMessage(chatId, text);
       }
 
