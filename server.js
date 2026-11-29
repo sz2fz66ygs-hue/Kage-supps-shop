@@ -2900,6 +2900,20 @@ function restoreStoreCreditForOrder(order) {
   record.balancePence =
     Number(record.balancePence || 0) +
     Number(order.storeCreditPence || 0);
+
+  // When the order was placed, the part of a one-time code the order didn't
+  // need went onto the customer's balance. Pull that back too, so the code
+  // returns to its full value (e.g. £150, not £135 + £15 on the balance).
+  const returned = Number(order.storeCreditUnusedReturnedPence || 0);
+  if (record.oneTime && returned > 0 && order.telegramId && order.telegramIdVerified !== false) {
+    const back = Math.min(returned, getCustomerCredit(order.telegramId));
+    if (back > 0) {
+      takeCustomerCredit(order.telegramId, back);
+      record.balancePence += back;
+      order.storeCreditUnusedReclaimedPence = back;
+    }
+  }
+
   // The code was marked used when the order was placed; it must work again
   // now its credit is back, otherwise the credit is stranded.
   record.used = false;
@@ -2922,8 +2936,16 @@ function retakeStoreCreditForOrder(order) {
     const code = normaliseCode(order.storeCreditCode);
     const record = referralEarnings.get(code);
     if (record && record.cashOnly !== true) {
-      record.balancePence = Math.max(0, Number(record.balancePence || 0) - amount);
-      if (record.oneTime) record.used = true;
+      const left = Math.max(0, Number(record.balancePence || 0) - amount);
+      if (record.oneTime) {
+        // Same as when the order was first placed: the code is used up and
+        // whatever is left goes back on the customer's balance.
+        if (left > 0 && order.telegramId) addCustomerCredit(order.telegramId, left);
+        record.balancePence = 0;
+        record.used = true;
+      } else {
+        record.balancePence = left;
+      }
       saveReferralEarnings(code, record);
     }
   }
