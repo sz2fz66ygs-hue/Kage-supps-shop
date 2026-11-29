@@ -1397,12 +1397,14 @@ function renderBasket() {
   let storewideDiscount = appliedStorewideCode ? Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10) : 0;
 
   let totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
-  const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal) : 0;
+  // A store credit code also pays the £5 delivery.
+  const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal + 500) : 0;
   // Account credit is never applied automatically; it is used through a
   // one-time code (Redeem code), which then shows as appliedStoreCredit.
   let personalCredit = 0;
   let credit = codeCredit + personalCredit;
 
+  let shippingCovered = appliedStoreCredit ? Math.min(500, Math.max(0, credit - subtotal)) : 0;
   let totalBeforeShipping = appliedStoreCredit
     ? Math.max(0, subtotal - credit)
     : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount - personalCredit);
@@ -1422,6 +1424,7 @@ function renderBasket() {
     credit = quote.storeCreditPence;
     personalCredit = 0;
     totalBeforeShipping = quote.totalBeforeShippingPence;
+    shippingCovered = quote.shippingCoveredByCreditPence || 0;
     minimum = quote.minimumPence;
     belowMinimum = quote.belowMinimum;
   }
@@ -1541,7 +1544,8 @@ function renderBasket() {
             Store credit${appliedStoreCredit?.code ? ` <strong>${escapeHtml(appliedStoreCredit.code)}</strong>` : ""}:
             −${money(credit)}
           </div>
-          <div class="discount-line">Balance left after this order: ${money(Math.max(0, personalCreditPence - personalCredit))}</div>
+          ${shippingCovered > 0 ? `<div class="discount-line">Includes ${money(shippingCovered)} delivery${totalBeforeShipping === 0 && shippingCovered >= 500 ? " — nothing to pay" : ""}</div>` : ""}
+          <div class="discount-line">Balance left after this order: ${money(Math.max(0, personalCreditPence + (appliedStoreCredit ? Math.max(0, Number(appliedStoreCredit.balancePence || 0) - credit) : 0)))}</div>
         `
         : personalCreditPence > 0
           ? `<div class="discount-line">Store credit available: ${money(personalCreditPence)} <button type="button" id="redeemCreditBtn" style="margin-left:8px;font-size:12px">Redeem code</button></div>`
@@ -2398,7 +2402,9 @@ async function submitOrder() {
     }
 
     setStatus(
-      `Order #${data.orderId} created — total ${money(data.totalPence)} including shipping.`,
+      data.paidInFull
+        ? `Order #${data.orderId} is paid in full with store credit, including delivery. We'll message you when it's dispatched.`
+        : `Order #${data.orderId} created — total ${money(data.totalPence)} including shipping.`,
       "success"
     );
     try { localStorage.setItem("kage-open-order", JSON.stringify({ orderId: data.orderId })); } catch {}

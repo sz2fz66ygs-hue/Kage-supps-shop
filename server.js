@@ -3989,7 +3989,7 @@ Order:
 #${order.orderId}
 
 Total:
-${money(order.totalPence)}
+${money(order.totalPence)}${order.paidWithStoreCredit ? " (paid in full with store credit)" : ""}
 
 Your order is now being processed. We will message you when it is dispatched.
 
@@ -4467,7 +4467,8 @@ function priceBasket(body, buyer) {
     spendThresholdDiscountPence = 0;
     personalTenPence = 0;
     creditCodeBalancePence = Number(credit.balancePence || 0);
-    storeCreditPence = Math.min(subtotalPence, creditCodeBalancePence);
+    // A store credit code pays for the products and the delivery fee.
+    storeCreditPence = Math.min(subtotalPence + SHIPPING_PENCE, creditCodeBalancePence);
     if (storeCreditPence > 0) appliedCreditCode = storeCreditCode;
   }
   // Account balances are never applied automatically: the customer redeems a
@@ -4477,7 +4478,8 @@ function priceBasket(body, buyer) {
   const belowMinimum = storeCreditPence <= 0 && afterDiscounts < minPence;
   const productsAfterDiscount = Math.max(0, afterDiscounts - storeCreditPence);
   const shippingPence = SHIPPING_PENCE;
-  const totalPence = productsAfterDiscount + shippingPence;
+  const shippingCoveredByCreditPence = Math.min(shippingPence, Math.max(0, storeCreditPence - afterDiscounts));
+  const totalPence = productsAfterDiscount + shippingPence - shippingCoveredByCreditPence;
   const totalSavingsPence = promotionDiscountPence + discountPence + storewideDiscountPence + spendThresholdDiscountPence + personalTenPence;
 
   return {
@@ -4500,6 +4502,7 @@ function priceBasket(body, buyer) {
     creditCodeBalancePence,
     totalSavingsPence,
     shippingPence,
+    shippingCoveredByCreditPence,
     totalPence,
     minPence,
     belowMinimum
@@ -4522,7 +4525,8 @@ function publicQuote(priced) {
     storeCreditPence: priced.storeCreditPence,
     totalSavingsPence: priced.totalSavingsPence,
     shippingPence: priced.shippingPence,
-    totalBeforeShippingPence: priced.totalPence - priced.shippingPence,
+    shippingCoveredByCreditPence: priced.shippingCoveredByCreditPence,
+    totalBeforeShippingPence: Math.max(0, priced.totalPence - priced.shippingPence + priced.shippingCoveredByCreditPence),
     totalPence: priced.totalPence,
     minimumPence: priced.minPence,
     belowMinimum: priced.belowMinimum
@@ -4614,6 +4618,7 @@ app.post(
         totalSavingsPence: priced.totalSavingsPence,
         storeCreditPence: priced.storeCreditPence,
         shippingPence: priced.shippingPence,
+        shippingCoveredByCreditPence: priced.shippingCoveredByCreditPence,
         totalPence: priced.totalPence,
         discountCode: priced.appliedDiscountCode,
         storewideCode: priced.appliedStorewideCode,
@@ -4754,7 +4759,7 @@ Store credit used:
 -${money(storeCreditPence)}${storeCreditPence > 0 ? " (store credit applied, promotions removed)" : ""}
 
 Shipping:
-${money(shippingPence)}
+${money(shippingPence)}${order.shippingCoveredByCreditPence > 0 ? ` (${money(order.shippingCoveredByCreditPence)} paid with store credit)` : ""}
 
 TOTAL:
 ${money(totalPence)}
@@ -4780,15 +4785,47 @@ Commission once paid: ${money(
     : ""
 }
 
-Status:
+${totalPence === 0 ? "Status:\nPaid in full with store credit" : `Status:
 Awaiting payment
 
 Stock reserved for:
 ${STOCK_RESERVATION_MINUTES} minutes
 
 Reservation expires:
-${order.reservationExpiresAt}`
+${order.reservationExpiresAt}`}`
       ).catch(err => console.error("NEW ORDER NOTIFY ERROR:", err?.message || err));
+
+      // Store credit covered everything, including delivery: nothing to pay,
+      // so the order goes straight through the normal paid flow (stock,
+      // packing slip, customer message).
+      let paidInFull = false;
+      if (totalPence === 0) {
+        order.paidWithStoreCredit = true;
+        saveOrder(order);
+        const paid = await markOrderPaid(order);
+        paidInFull = Boolean(paid.ok);
+        if (!paid.ok) console.error("STORE CREDIT ORDER COULD NOT BE MARKED PAID:", order.orderId, paid.error);
+      }
+
+      if (paidInFull) {
+        return res.json({
+          ok: true,
+          orderId,
+          paidInFull: true,
+          subtotalPence,
+          discountPence,
+          promotionDiscountPence,
+          appliedPromotions,
+          storewideDiscountPence,
+          totalSavingsPence,
+          storeCreditPence,
+          shippingPence,
+          shippingCoveredByCreditPence: order.shippingCoveredByCreditPence,
+          totalPence: 0,
+          status: order.paymentStatus,
+          payment: null
+        });
+      }
 
       return res.json({
         ok: true,

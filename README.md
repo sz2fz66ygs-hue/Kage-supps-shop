@@ -256,8 +256,9 @@ Store credit is never applied automatically. In the bot, 💳 Store Credit →
 Redeem code turns the balance into a one-time code tied to that Telegram
 account. The code arrives as its own message so it can be tapped to copy. In
 the shop it replaces the 10%, promotions and any affiliate code on that order,
-skips the £50 minimum, and any amount the order doesn't use goes back to the
-balance. Redeeming again while an unused code exists folds that code into the
+skips the £50 minimum, and pays for the £5 delivery as well as the products.
+Any amount the order doesn't use goes back to the balance. If the code covers
+everything, the order is marked paid straight away with no crypto step. Redeeming again while an unused code exists folds that code into the
 new one, so a customer always has a single code (for example, store credit
 plus affiliate earnings converted with `/myearnings`); the old code stops
 working. Admins can see every balance and code in Store Credit → View all, and
