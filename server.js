@@ -8335,31 +8335,75 @@ The review has been removed.`,
       if (data === "admin_credit_view") {
         if (!isAdmin(q.from?.id)) return;
         try {
-        const rows = db.prepare("SELECT telegram_id, balance_pence FROM customer_credit WHERE balance_pence > 0").all();
-        const codes = [...referralEarnings.entries()].filter(([, c]) => c.oneTime && !c.used && c.balancePence > 0);
-        const lines = [];
-        for (const row of rows) {
-          const fromOrder = [...orders.values()].find(o => String(o.telegramId) === String(row.telegram_id));
-          const fromHandle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ?").get(row.telegram_id);
-          const fromCustomer = db.prepare("SELECT name, telegram FROM customers WHERE telegram LIKE ?").get("%" + row.telegram_id + "%");
-          const handle = fromOrder?.telegramUsername || (fromHandle?.username ? "@" + fromHandle.username : "") || fromCustomer?.telegram || fromCustomer?.name || row.telegram_id;
-          const their = codes.filter(([, c]) => String(c.owner||"").replace(/^@/,"") === String(row.telegram_id)).map(([code]) => code).join(", ");
-          lines.push(handle + ": " + money(row.balance_pence) + (their ? "\n  Code: " + their : ""));
-        }
-        for (const [code, c] of codes) {
-          const ownerId = String(c.owner||"").replace(/^@/,"");
-          if (rows.find(r => String(r.telegram_id) === ownerId)) continue;
-          const ownerOrder = [...orders.values()].find(o => String(o.telegramId) === ownerId);
-          const ownerHandle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ?").get(ownerId);
-          const ownerName = ownerOrder?.telegramUsername || (ownerHandle?.username ? "@" + ownerHandle.username : "") || ownerId;
-          lines.push("Code " + code + ": " + money(c.balancePence) + " (" + ownerName + ")");
-        }
-        const buttons = codes.map(([code]) => [{ text: "🗑 Remove " + code, callback_data: "admin_credit_remove:" + code }]);
-        buttons.push([{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]);
-        return safeSendMessage(chatId, "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now."), {
-          reply_markup: { inline_keyboard: buttons }
-        });
+          // One block per customer: balance, every unused code with its value,
+          // and the total. Customers with more than one thing to spend get a
+          // Merge button.
+          const people = new Map();
+          const personFor = id => {
+            if (!people.has(id)) people.set(id, { id, balance: 0, codes: [] });
+            return people.get(id);
+          };
+          for (const row of db.prepare("SELECT telegram_id, balance_pence FROM customer_credit WHERE balance_pence > 0").all()) {
+            personFor(String(row.telegram_id)).balance = Number(row.balance_pence || 0);
+          }
+          for (const [code, c] of referralEarnings.entries()) {
+            if (!c?.oneTime || c.used || !(Number(c.balancePence) > 0)) continue;
+            personFor(String(c.owner || "").replace(/^@/, "")).codes.push({ code, pence: Number(c.balancePence) });
+          }
+          const nameFor = id => {
+            const fromOrder = [...orders.values()].find(o => String(o.telegramId) === id && o.telegramUsername);
+            const fromHandle = db.prepare("SELECT username FROM user_handles WHERE telegram_id = ? AND username NOT LIKE 'id:%'").get(id);
+            return fromOrder?.telegramUsername || (fromHandle?.username ? "@" + fromHandle.username : "") || (/^\d+$/.test(id) ? id : "@" + id);
+          };
+          const list = [...people.values()]
+            .map(person => ({ ...person, name: nameFor(person.id), total: person.balance + person.codes.reduce((sum, c) => sum + c.pence, 0) }))
+            .sort((x, y) => y.total - x.total);
+
+          const lines = list.map(person => {
+            const parts = [`${person.name}: ${money(person.total)}`];
+            if (person.balance > 0) parts.push(`  Balance: ${money(person.balance)}`);
+            for (const c of person.codes) parts.push(`  ${c.code}: ${money(c.pence)}`);
+            return parts.join("\n");
+          });
+
+          const buttons = [];
+          for (const person of list) {
+            const pieces = person.codes.length + (person.balance > 0 ? 1 : 0);
+            if (pieces >= 2 && /^\d+$/.test(person.id)) {
+              buttons.push([{ text: `🔗 Merge ${person.name} into one code (${money(person.total)})`, callback_data: `admin_credit_merge:${person.id}` }]);
+            }
+          }
+          for (const person of list) {
+            for (const c of person.codes) {
+              buttons.push([{ text: `🗑 Remove ${c.code} (${money(c.pence)}, ${person.name})`, callback_data: "admin_credit_remove:" + c.code }]);
+            }
+          }
+          buttons.push([{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]);
+
+          let text = "💳 STORE CREDIT\n\n" + (lines.length ? lines.join("\n\n") : "No one has store credit right now.");
+          if (text.length > 3900) text = text.slice(0, 3900) + "\n\n…list cut short";
+          return safeSendMessage(chatId, text, { reply_markup: { inline_keyboard: buttons } });
         } catch (e) { return safeSendMessage(chatId, "Could not load store credit: " + e.message); }
+      }
+
+      if (data.startsWith("admin_credit_merge:")) {
+        if (!isAdmin(q.from?.id)) return;
+        const ownerId = data.slice("admin_credit_merge:".length).replace(/\D/g, "");
+        const balance = getCustomerCredit(ownerId);
+        const existing = unusedCreditCodesFor(ownerId);
+        if (!ownerId || existing.length + (balance > 0 ? 1 : 0) < 2) {
+          return safeSendMessage(chatId, "Nothing to merge for that customer any more.", {
+            reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
+          });
+        }
+        const issued = issueStoreCreditCode(ownerId, balance);
+        await safeSendMessage(ownerId, "💳 We've combined your store credit into one code. Your old codes no longer work; use the new one below.");
+        await sendStoreCreditCode(ownerId, issued);
+        return safeSendMessage(
+          chatId,
+          `🔗 Merged into ${issued.code}: ${money(issued.totalPence)}.\n\nIncluded: ${[...issued.merged.map(item => `${item.code} (${money(item.pence)})`), ...(balance > 0 ? [`balance ${money(balance)}`] : [])].join(", ")}.\n\nThe customer has been sent the new code.`,
+          { reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }], [{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] } }
+        );
       }
 
       if (data.startsWith("admin_credit_remove:")) {
