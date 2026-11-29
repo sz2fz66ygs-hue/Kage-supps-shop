@@ -257,7 +257,10 @@ Redeem code turns the balance into a one-time code tied to that Telegram
 account. The code arrives as its own message so it can be tapped to copy. In
 the shop it replaces the 10%, promotions and any affiliate code on that order,
 skips the £50 minimum, and any amount the order doesn't use goes back to the
-balance. Admins can see every balance and code in Store Credit → View all, and
+balance. Redeeming again while an unused code exists folds that code into the
+new one, so a customer always has a single code (for example, store credit
+plus affiliate earnings converted with `/myearnings`); the old code stops
+working. Admins can see every balance and code in Store Credit → View all, and
 removing a code there puts its value back on the customer's balance.
 
 A loyalty referrer's commission can be used as store credit.

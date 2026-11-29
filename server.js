@@ -1093,9 +1093,9 @@ app.post("/api/store-credit/redeem", (req, res) => {
   const requested = req.body?.amountPence === undefined ? balance : Math.floor(Number(req.body.amountPence));
   if (!Number.isFinite(requested) || requested <= 0) return res.status(400).json({ error: "Enter an amount to redeem." });
   const amount = Math.min(requested, balance);
-  const code = issueStoreCreditCode(telegramId, amount);
-  sendStoreCreditCode(telegramId, code, amount).catch(() => {});
-  res.json({ ok: true, code, amountPence: amount, remainingPence: getCustomerCredit(telegramId) });
+  const issued = issueStoreCreditCode(telegramId, amount);
+  sendStoreCreditCode(telegramId, issued).catch(() => {});
+  res.json({ ok: true, code: issued.code, amountPence: issued.totalPence, mergedCodes: issued.merged.map(item => item.code), remainingPence: getCustomerCredit(telegramId) });
 });
 
 app.get("/api/promotions", (_req, res) => {
@@ -4137,27 +4137,62 @@ app.get(
    ========================================================= */
 
 
+// Unused one-time codes belonging to this Telegram account. A code already
+// sitting on an unpaid order is marked used, so it is never included here.
+function unusedCreditCodesFor(telegramId) {
+  return [...referralEarnings.entries()].filter(([, record]) =>
+    record?.oneTime &&
+    !record.used &&
+    Number(record.balancePence || 0) > 0 &&
+    String(record.owner || "").replace(/^@/, "") === String(telegramId)
+  );
+}
+
 // Turns account credit into a one-time code tied to that Telegram account.
+// Any unused codes the customer already has are folded into the new one, so
+// they always hold a single code (e.g. store credit + converted affiliate
+// earnings). The old codes stop working.
 function issueStoreCreditCode(telegramId, amountPence) {
   let code;
   do {
     code = "SC" + randomBytes(5).toString("hex").toUpperCase();
   } while (referralEarnings.has(code));
-  takeCustomerCredit(telegramId, amountPence);
+
+  const merged = [];
+  let mergedPence = 0;
+  const now = new Date().toISOString();
+  for (const [oldCode, record] of unusedCreditCodesFor(telegramId)) {
+    const value = Number(record.balancePence || 0);
+    mergedPence += value;
+    merged.push({ code: oldCode, pence: value });
+    record.used = true;
+    record.balancePence = 0;
+    record.mergedInto = code;
+    record.mergedAt = now;
+    saveReferralEarnings(oldCode, record);
+  }
+
+  if (amountPence > 0) takeCustomerCredit(telegramId, amountPence);
+  const totalPence = amountPence + mergedPence;
   saveReferralEarnings(code, {
     owner: "@" + telegramId,
-    balancePence: amountPence,
+    balancePence: totalPence,
     cashOnly: false,
     oneTime: true,
-    createdAt: new Date().toISOString()
+    createdAt: now,
+    mergedFrom: merged.map(item => item.code)
   });
   setMetaValue("creditcode:" + telegramId, code);
-  return code;
+  return { code, totalPence, merged };
 }
 
 // The code goes in a message of its own, in monospace, so one tap copies it.
-async function sendStoreCreditCode(chatId, code, amountPence) {
-  await safeSendMessage(chatId, `✅ YOUR STORE CREDIT CODE\n\nWorth ${money(amountPence)}. It works once, only on your account, and replaces the 10% and any promotions on that order. Anything the order doesn't use goes back to your balance.\n\nTap the next message to copy it, then paste it into the shop.`);
+async function sendStoreCreditCode(chatId, issued) {
+  const { code, totalPence, merged } = issued;
+  const mergedLine = merged.length
+    ? `\n\nThis includes ${merged.map(item => `${item.code} (${money(item.pence)})`).join(", ")}, which ${merged.length === 1 ? "no longer works" : "no longer work"}. Use this new code instead.`
+    : "";
+  await safeSendMessage(chatId, `✅ YOUR STORE CREDIT CODE\n\nWorth ${money(totalPence)}.${mergedLine}\n\nIt works once, only on your account, and replaces the 10% and any promotions on that order. Anything the order doesn't use goes back to your balance.\n\nTap the next message to copy it, then paste it into the shop.`);
   return safeSendMessage(chatId, `<code>${code}</code>`, { parse_mode: "HTML" });
 }
 
@@ -8190,8 +8225,8 @@ The review has been removed.`,
       if (data === "redeem_credit") {
         const balance = getCustomerCredit(q.from?.id);
         if (balance <= 0) return safeSendMessage(chatId, "No store credit to redeem.", getMainMenuKeyboard(q.from?.id));
-        const code = issueStoreCreditCode(String(q.from.id), balance);
-        return sendStoreCreditCode(chatId, code, balance);
+        const issued = issueStoreCreditCode(String(q.from.id), balance);
+        return sendStoreCreditCode(chatId, issued);
       }
 
       if (data === "store_credit") {
