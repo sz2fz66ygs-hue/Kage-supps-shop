@@ -1208,9 +1208,15 @@ async function redeemStoreCredit() {
     });
     const data = await res.json();
     if (!res.ok) { setStatus(data.error || "Could not redeem.", "error"); return; }
-    setStatus("Your one-time code: " + data.code + " — enter it in the store credit box.", "success");
     personalCreditPence = data.remainingPence || 0;
-    renderBasket();
+    setStatus("Code " + data.code + " applied. We've also sent it to your Telegram chat.", "success");
+    const box = document.getElementById("storeCreditCode");
+    if (box) {
+      box.value = data.code;
+      applyStoreCredit();
+    } else {
+      renderBasket();
+    }
   } catch { setStatus("Could not redeem credit.", "error"); }
 }
 document.addEventListener("click", e => { if (e.target?.id === "redeemCreditBtn") redeemStoreCredit(); });
@@ -1385,9 +1391,10 @@ function renderBasket() {
   let storewideDiscount = appliedStorewideCode ? Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10) : 0;
 
   let totalSavings = promotionDiscount + affiliateDiscount + storewideDiscount + spendThresholdDiscount;
-  const afterCodes = Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount);
   const codeCredit = appliedStoreCredit ? Math.min(appliedStoreCredit.balancePence, subtotal) : 0;
-  let personalCredit = appliedStoreCredit ? 0 : Math.min(personalCreditPence, afterCodes);
+  // Account credit is never applied automatically; it is used through a
+  // one-time code (Redeem code), which then shows as appliedStoreCredit.
+  let personalCredit = 0;
   let credit = codeCredit + personalCredit;
 
   let totalBeforeShipping = appliedStoreCredit
@@ -1407,7 +1414,7 @@ function renderBasket() {
     spendThresholdDiscount = quote.spendThresholdDiscountPence;
     totalSavings = quote.totalSavingsPence;
     credit = quote.storeCreditPence;
-    personalCredit = appliedStoreCredit ? 0 : quote.storeCreditPence;
+    personalCredit = 0;
     totalBeforeShipping = quote.totalBeforeShippingPence;
     minimum = quote.minimumPence;
     belowMinimum = quote.belowMinimum;

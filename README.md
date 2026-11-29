@@ -234,7 +234,25 @@ My Orders list, adding items to an order — only works with a verified Telegram
 sign-in (the signed `initData`) or a website session. A typed username or ID is
 never enough.
 
+## Deals
+
+- **10% store-wide** applies automatically (5% on items that are already in a
+  promotion or BOGO, 10% on everything else). An affiliate code replaces it.
+- **BOGO half price** on Pouches (Research Compounds), Orals, Oils and
+  Peptides (not peptide supplies such as BAC water). Within each group, items
+  are paired from the most expensive down and the cheaper item of each pair is
+  half price. Items already in an admin promotion are left out of BOGO.
+- Admin promotions (Promotions Manager in the bot) stack with the 10%.
+
 ## Store credit
+
+Store credit is never applied automatically. In the bot, 💳 Store Credit →
+Redeem code turns the balance into a one-time code tied to that Telegram
+account. The code arrives as its own message so it can be tapped to copy. In
+the shop it replaces the 10%, promotions and any affiliate code on that order,
+skips the £50 minimum, and any amount the order doesn't use goes back to the
+balance. Admins can see every balance and code in Store Credit → View all, and
+removing a code there puts its value back on the customer's balance.
 
 A loyalty referrer's commission can be used as store credit.
 

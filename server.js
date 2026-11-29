@@ -157,108 +157,48 @@ function getEffectivePricePence(product, getPriceOverride) {
  * One product, one active promo — guaranteed by conflict checks —
  * so discounts are summed, never stacked on the same unit.
  */
-const POUCH_IDS = new Set([
-  210, 211, 212, 213, 214,
-  431, 432, 434, 435, 436,
-  454, 455, 456, 457, 458, 459, 460, 461, 462,
-  471
-]);
-const SLU_IDS = new Set([210, 211, 213, 456]);
-const BAM_IDS = new Set([211, 212, 214, 454, 460]);
-const ATX_IDS = new Set([212, 435, 461, 462]);
+/**
+ * BOGO half price: within each group, items are paired from the most
+ * expensive down and the cheaper item of every pair is half price
+ * (2 items → 1 half price, 4 items → 2 half price, 3 items → 1).
+ * Groups follow the catalogue's categories, so this keeps working when
+ * product IDs change. Products already in an active admin promotion are
+ * left out so the two never stack on the same item.
+ */
+const BOGO_GROUPS = [
+  { name: "Pouches", match: product => product.category === "Research Compounds" },
+  { name: "Orals", match: product => product.category === "Orals" },
+  { name: "Oils", match: product => product.category === "Oils" },
+  { name: "Peptides", match: product => product.category === "Peps" && product.section !== "Supplies" }
+];
 
-const INJ_ORAL_IDS = new Set([101, 102, 103]);
-const TEST_IDS = new Set([105, 106, 107, 108]);
-const INJ_PRE_IDS = new Set([104]);
-
-function calculateInjectableDeals(lineItems) {
-  const unitsById = new Map();
-  for (const item of lineItems || []) {
-    const id = Number(item.id);
-    if (!INJ_ORAL_IDS.has(id) && !TEST_IDS.has(id) && !INJ_PRE_IDS.has(id)) continue;
-    const qty = Number(item.quantity || 0);
-    const price = Number(item.pricePence || 0);
-    if (qty < 1 || price <= 0) continue;
-    const existing = unitsById.get(id) || { id, name: item.name, price, qty: 0 };
-    existing.qty += qty;
-    unitsById.set(id, existing);
-  }
-
-  const discountById = new Map();
-  let multiBuyDiscount = 0;
-
-  for (const [id, item] of unitsById) {
-    if (!INJ_ORAL_IDS.has(id)) continue;
+function calculateBogoDeals(lineItems, excludedIds = new Set()) {
+  const applied = [];
+  let total = 0;
+  for (const group of BOGO_GROUPS) {
+    const units = [];
+    for (const item of lineItems || []) {
+      const id = Number(item.id);
+      const product = productsById.get(id);
+      if (!product || excludedIds.has(id) || !group.match(product)) continue;
+      const price = Number(item.pricePence || 0);
+      for (let i = 0; i < Number(item.quantity || 0); i += 1) units.push({ id, price });
+    }
+    if (units.length < 2) continue;
+    units.sort((x, y) => y.price - x.price);
     let discount = 0;
-    if (item.qty >= 2) discount += Math.round(item.price * 0.15);
-    if (item.qty >= 3) discount += Math.round(item.price * (item.qty - 2) * 0.2);
+    const ids = new Set();
+    for (let i = 1; i < units.length; i += 2) {
+      discount += Math.round(units[i].price / 2);
+      ids.add(units[i - 1].id);
+      ids.add(units[i].id);
+    }
     if (discount > 0) {
-      discountById.set(id, discount);
-      multiBuyDiscount += discount;
+      total += discount;
+      applied.push({ name: `BOGO half price · ${group.name}`, type: "bogo", discountPence: discount, productIds: [...ids] });
     }
   }
-
-  const hasTest = [...unitsById.keys()].some(id => TEST_IDS.has(id));
-  const hasPre = [...unitsById.keys()].some(id => INJ_PRE_IDS.has(id));
-  let stackDiscount = 0;
-
-  if (hasTest && hasPre) {
-    for (const item of unitsById.values()) {
-      if (!TEST_IDS.has(item.id) && !INJ_PRE_IDS.has(item.id)) continue;
-      const twenty = Math.round(item.price * item.qty * 0.2);
-      const already = discountById.get(item.id) || 0;
-      stackDiscount += Math.max(0, twenty - already);
-    }
-  }
-
-  return { multiBuyDiscount, stackDiscount, total: multiBuyDiscount + stackDiscount };
-}
-
-function calculatePouchDeals(lineItems) {
-  const unitsById = new Map();
-  for (const item of lineItems || []) {
-    const id = Number(item.id);
-    if (!POUCH_IDS.has(id)) continue;
-    const qty = Number(item.quantity || 0);
-    const price = Number(item.pricePence || 0);
-    if (qty < 1 || price <= 0) continue;
-    const existing = unitsById.get(id) || { id, name: item.name, price, qty: 0 };
-    existing.qty += qty;
-    unitsById.set(id, existing);
-  }
-
-  const discountById = new Map();
-  let multiBuyDiscount = 0;
-
-  for (const [id, item] of unitsById) {
-    let discount = 0;
-    if (item.qty >= 2) discount += Math.round(item.price * 0.15);
-    if (item.qty >= 3) discount += Math.round(item.price * (item.qty - 2) * 0.2);
-    if (discount > 0) {
-      discountById.set(id, discount);
-      multiBuyDiscount += discount;
-    }
-  }
-
-  const hasSlu = [...unitsById.keys()].some(id => SLU_IDS.has(id));
-  const hasBam = [...unitsById.keys()].some(id => BAM_IDS.has(id));
-  const hasAtx = [...unitsById.keys()].some(id => ATX_IDS.has(id));
-  let stackDiscount = 0;
-  const stackIds = [];
-
-  if (hasSlu && hasBam && hasAtx) {
-    const pick = set => [...unitsById.values()].find(item => set.has(item.id));
-    for (const item of [pick(SLU_IDS), pick(BAM_IDS), pick(ATX_IDS)]) {
-      if (!item) continue;
-      const twenty = Math.round(item.price * item.qty * 0.2);
-      const already = discountById.get(item.id) || 0;
-      const extra = Math.max(0, twenty - already);
-      stackDiscount += extra;
-      stackIds.push(item.id);
-    }
-  }
-
-  return { multiBuyDiscount, stackDiscount, stackIds, total: multiBuyDiscount + stackDiscount };
+  return { total, applied };
 }
 
 function calculatePromotionDiscount(lineItems, promotions, telegramId) {
@@ -1161,12 +1101,8 @@ app.post("/api/store-credit/redeem", (req, res) => {
   const requested = req.body?.amountPence === undefined ? balance : Math.floor(Number(req.body.amountPence));
   if (!Number.isFinite(requested) || requested <= 0) return res.status(400).json({ error: "Enter an amount to redeem." });
   const amount = Math.min(requested, balance);
-  let code;
-  do {
-    code = "SC" + randomBytes(5).toString("hex").toUpperCase();
-  } while (referralEarnings.has(code));
-  takeCustomerCredit(telegramId, amount);
-  saveReferralEarnings(code, { owner: "@" + telegramId, balancePence: amount, cashOnly: false, oneTime: true });
+  const code = issueStoreCreditCode(telegramId, amount);
+  sendStoreCreditCode(telegramId, code, amount).catch(() => {});
   res.json({ ok: true, code, amountPence: amount, remainingPence: getCustomerCredit(telegramId) });
 });
 
@@ -3141,7 +3077,9 @@ if (token) {
       new TelegramBot(
         token,
         {
-          polling: true
+          polling: true,
+          // Only for local testing against a stand-in Telegram server.
+          ...(process.env.TELEGRAM_API_BASE_URL ? { baseApiUrl: process.env.TELEGRAM_API_BASE_URL } : {})
         }
       );
 
@@ -4203,6 +4141,30 @@ app.get(
    ========================================================= */
 
 
+// Turns account credit into a one-time code tied to that Telegram account.
+function issueStoreCreditCode(telegramId, amountPence) {
+  let code;
+  do {
+    code = "SC" + randomBytes(5).toString("hex").toUpperCase();
+  } while (referralEarnings.has(code));
+  takeCustomerCredit(telegramId, amountPence);
+  saveReferralEarnings(code, {
+    owner: "@" + telegramId,
+    balancePence: amountPence,
+    cashOnly: false,
+    oneTime: true,
+    createdAt: new Date().toISOString()
+  });
+  setMetaValue("creditcode:" + telegramId, code);
+  return code;
+}
+
+// The code goes in a message of its own, in monospace, so one tap copies it.
+async function sendStoreCreditCode(chatId, code, amountPence) {
+  await safeSendMessage(chatId, `✅ YOUR STORE CREDIT CODE\n\nWorth ${money(amountPence)}. It works once, only on your account, and replaces the 10% and any promotions on that order. Anything the order doesn't use goes back to your balance.\n\nTap the next message to copy it, then paste it into the shop.`);
+  return safeSendMessage(chatId, `<code>${code}</code>`, { parse_mode: "HTML" });
+}
+
 // A one-time store credit code is "owned" by the Telegram ID that redeemed it
 // (saved as "@<id>"); older records may hold a username instead.
 function creditCodeBelongsTo(record, buyer) {
@@ -4379,17 +4341,10 @@ function priceBasket(body, buyer) {
     promo.active && !(validAffiliate && promo.stackWithAffiliate === false)
   );
   const promotionResult = calculatePromotionDiscount(lineItems, promotions, buyer?.id);
-  const pouchDeals = calculatePouchDeals(lineItems);
-  const injDeals = calculateInjectableDeals(lineItems);
-  const dealsPence = pouchDeals.total + injDeals.total;
-  let promotionDiscountPence = promotionResult.promotionDiscountPence + dealsPence;
-  const appliedPromotions = [
-    ...promotionResult.applied,
-    ...(pouchDeals.multiBuyDiscount > 0 ? [{ name: "Pouch multi-buy", discountPence: pouchDeals.multiBuyDiscount }] : []),
-    ...(pouchDeals.stackDiscount > 0 ? [{ name: "Cutting stack 20%", discountPence: pouchDeals.stackDiscount }] : []),
-    ...(injDeals.multiBuyDiscount > 0 ? [{ name: "Injectable oral multi-buy", discountPence: injDeals.multiBuyDiscount }] : []),
-    ...(injDeals.stackDiscount > 0 ? [{ name: "Test + pre-workout 20%", discountPence: injDeals.stackDiscount }] : [])
-  ];
+  const promoCovered = new Set(promotionResult.applied.flatMap(p => p.productIds || []).map(Number));
+  const bogo = calculateBogoDeals(lineItems, promoCovered);
+  let promotionDiscountPence = promotionResult.promotionDiscountPence + bogo.total;
+  const appliedPromotions = [...promotionResult.applied, ...bogo.applied];
   const afterPromotion = Math.max(0, subtotalPence - promotionDiscountPence);
 
   let discountPence = 0;
@@ -4413,10 +4368,11 @@ function priceBasket(body, buyer) {
   const storewide = getStorewidePromo();
   if (!validAffiliate && isStorewidePromoLive(storewide)) {
     const rate = Number(storewide.discountPercent || 0) / 100;
-    const promoIds = new Set(promotionResult.applied.flatMap(p => p.productIds || []).map(Number));
+    // Promotion and BOGO items get half the rate; everything else the full rate.
+    const promoIds = new Set(appliedPromotions.flatMap(p => p.productIds || []).map(Number));
     const promoTotal = lineItems.filter(i => promoIds.has(i.id)).reduce((sum, i) => sum + i.lineTotalPence, 0);
-    const promoAfter = Math.max(0, promoTotal - promotionResult.promotionDiscountPence);
-    const otherAfter = Math.max(0, subtotalPence - promoTotal - dealsPence);
+    const promoAfter = Math.max(0, promoTotal - promotionResult.promotionDiscountPence - bogo.total);
+    const otherAfter = Math.max(0, subtotalPence - promoTotal);
     storewideDiscountPence = Math.min(afterPromotion, Math.round(promoAfter * rate / 2 + otherAfter * rate));
     appliedStorewideCode = storewide.code;
   }
@@ -4431,7 +4387,7 @@ function priceBasket(body, buyer) {
     personalTenPence = Math.round(remaining * 0.1);
   }
 
-  // ---- Store credit (only ever the verified buyer's own) ---------------
+  // ---- Store credit: one-time codes only, and only the buyer's own -------
   let storeCreditPence = 0;
   let appliedCreditCode = null;
   let creditCodeBalancePence = 0;
@@ -4448,8 +4404,12 @@ function priceBasket(body, buyer) {
       : Boolean(buyer.username && normaliseUsername(credit.owner) === buyer.username);
     if (!ownerOk) return { error: "This store credit code belongs to another account.", status: 400 };
 
-    // Store credit is applied to the full price and does not stack with discounts.
+    // Store credit is applied to the full price and overrides every other
+    // discount, including an affiliate code (so no commission either).
     discountPence = 0;
+    appliedDiscountCode = null;
+    referralOwner = null;
+    referralCommissionPence = 0;
     storewideDiscountPence = 0;
     appliedStorewideCode = null;
     promotionDiscountPence = 0;
@@ -4458,16 +4418,9 @@ function priceBasket(body, buyer) {
     creditCodeBalancePence = Number(credit.balancePence || 0);
     storeCreditPence = Math.min(subtotalPence, creditCodeBalancePence);
     if (storeCreditPence > 0) appliedCreditCode = storeCreditCode;
-  } else if (buyer) {
-    let personal = getCustomerCredit(buyer.id);
-    const claimed = Number(body?.personalCreditPence);
-    if (Number.isFinite(claimed) && claimed >= 0 && body?.personalCreditPence !== undefined) {
-      personal = Math.min(personal, Math.floor(claimed));
-    }
-    const productsRemaining = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - personalTenPence);
-    storeCreditPence = Math.max(0, Math.min(productsRemaining, personal));
-    if (storeCreditPence > 0) appliedCreditCode = `tg:${buyer.id}`;
   }
+  // Account balances are never applied automatically: the customer redeems a
+  // one-time code in the bot (💳 Store Credit → Redeem code) and enters it here.
 
   const afterDiscounts = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - personalTenPence);
   const belowMinimum = storeCreditPence <= 0 && afterDiscounts < minPence;
@@ -8246,26 +8199,24 @@ The review has been removed.`,
       if (data === "redeem_credit") {
         const balance = getCustomerCredit(q.from?.id);
         if (balance <= 0) return safeSendMessage(chatId, "No store credit to redeem.", getMainMenuKeyboard(q.from?.id));
-        const code = "SC" + Math.random().toString(36).slice(2, 8).toUpperCase();
-        takeCustomerCredit(q.from.id, balance);
-        saveReferralEarnings(code, { owner: "@" + q.from.id, balancePence: balance, cashOnly: false, oneTime: true });
-        setMetaValue("creditcode:" + q.from.id, code);
-        await safeSendMessage(chatId, `✅ YOUR CODE\n\nWorth ${money(balance)}. Paste the next message into the shop.`);
-        return safeSendMessage(chatId, code);
+        const code = issueStoreCreditCode(String(q.from.id), balance);
+        return sendStoreCreditCode(chatId, code, balance);
       }
 
       if (data === "store_credit") {
         const balance = getCustomerCredit(q.from?.id);
         let lastCode = getMetaValue("creditcode:" + q.from?.id) || "";
+        const lastRecord = lastCode ? referralEarnings.get(lastCode) : null;
+        if (lastCode && (!lastRecord || lastRecord.used || !(Number(lastRecord.balancePence) > 0))) lastCode = "";
         if (!lastCode) {
           const mine = [...referralEarnings.entries()].find(([code, c]) => String(c.owner||"").replace(/^@/,"") === String(q.from?.id) && c.oneTime && !c.used && c.balancePence > 0);
           if (mine) { lastCode = mine[0]; setMetaValue("creditcode:" + q.from.id, lastCode); }
         }
-        const codeLine = lastCode ? "\n\nYour code: " + lastCode + "\n(tap and hold to copy)" : "";
+        const codeLine = lastCode ? `\n\nYour unused code (${money(referralEarnings.get(lastCode)?.balancePence)}): <code>${lastCode}</code>\nTap it to copy.` : "";
         return safeSendMessage(
           chatId,
-          `💳 STORE CREDIT\n\nYou have ${money(balance)}.${codeLine}\n\nTap Redeem to get a new one-time code.`,
-          { reply_markup: { inline_keyboard: [[{ text: "Redeem code", callback_data: "redeem_credit" }], [{ text: "⬅️ Menu", callback_data: "menu" }]] } }
+          `💳 STORE CREDIT\n\nYou have ${money(balance)}.${codeLine}\n\nTap Redeem to turn your balance into a one-time code.`,
+          { parse_mode: "HTML", reply_markup: { inline_keyboard: [[{ text: "Redeem code", callback_data: "redeem_credit" }], [{ text: "⬅️ Menu", callback_data: "menu" }]] } }
         );
       }
 
@@ -8361,6 +8312,34 @@ The review has been removed.`,
           reply_markup: { inline_keyboard: buttons }
         });
         } catch (e) { return safeSendMessage(chatId, "Could not load store credit: " + e.message); }
+      }
+
+      if (data.startsWith("admin_credit_remove:")) {
+        if (!isAdmin(q.from?.id)) return;
+        const code = normaliseCode(data.slice("admin_credit_remove:".length));
+        const record = referralEarnings.get(code);
+        if (!record || !record.oneTime || record.used) {
+          return safeSendMessage(chatId, `${code} is already used or removed.`, {
+            reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
+          });
+        }
+        // The code stops working; its value goes back to the owner's balance
+        // so they can redeem a fresh code.
+        const ownerId = String(record.owner || "").replace(/^@/, "");
+        const amount = Number(record.balancePence || 0);
+        const isTelegramId = /^\d+$/.test(ownerId);
+        if (amount > 0 && isTelegramId) addCustomerCredit(ownerId, amount);
+        record.used = true;
+        record.removedAt = new Date().toISOString();
+        record.removedBy = String(q.from?.id || "");
+        record.balancePence = 0;
+        saveReferralEarnings(code, record);
+        if (isTelegramId && getMetaValue("creditcode:" + ownerId) === code) setMetaValue("creditcode:" + ownerId, "");
+        return safeSendMessage(
+          chatId,
+          `🗑 ${code} removed.${amount > 0 && isTelegramId ? ` ${money(amount)} is back on the customer's balance.` : ""}`,
+          { reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }], [{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] } }
+        );
       }
 
       if (data === "admin_credit_home") {
