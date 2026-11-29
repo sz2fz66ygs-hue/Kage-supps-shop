@@ -2,7 +2,7 @@ import "dotenv/config";
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
-import { randomUUID, createHmac, scryptSync, timingSafeEqual, randomBytes } from "crypto";
+import { randomUUID, createHmac, scryptSync, timingSafeEqual, randomBytes, randomInt } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import TelegramBot from "node-telegram-bot-api";
@@ -148,34 +148,6 @@ function getEffectivePricePence(product, getPriceOverride) {
 }
 
 /**
- * Active promotions that already use any of these product IDs.
- * Pass ignoreId when editing so a promo does not conflict with itself.
- */
-function findPromotionConflicts(promotions, productIds, ignoreId = null) {
-  const wanted = new Set(productIds.map(Number));
-  const conflicts = [];
-
-  for (const promo of promotions) {
-    if (!promo.active) continue;
-    if (ignoreId && Number(promo.id) === Number(ignoreId)) continue;
-
-    const overlap = (promo.productIds || [])
-      .map(Number)
-      .filter(id => wanted.has(id));
-
-    if (overlap.length) {
-      conflicts.push({
-        promotionId: promo.id,
-        name: promo.name,
-        productIds: overlap
-      });
-    }
-  }
-
-  return conflicts;
-}
-
-/**
  * Apply active promotions to priced line items.
  * lineItems: [{ id, name, quantity, pricePence }]
  * Returns discount plus a breakdown. Does not mutate input.
@@ -185,126 +157,24 @@ function findPromotionConflicts(promotions, productIds, ignoreId = null) {
  * One product, one active promo — guaranteed by conflict checks —
  * so discounts are summed, never stacked on the same unit.
  */
-function unitsAlreadyUsed(promo, telegramId) {
-  if (!telegramId) return 0;
-  let used = 0;
-  for (const order of orders.values()) {
-    if (order.paymentStatus !== "paid") continue;
-    if (String(order.telegramId || "") !== String(telegramId)) continue;
-    const applied = (order.appliedPromotions || []).some(item => Number(item.id) === Number(promo.id));
-    if (!applied) continue;
-    for (const item of order.items || []) {
-      if ((promo.productIds || []).map(Number).includes(Number(item.id))) {
-        used += Number(item.quantity || 0);
-      }
-    }
-  }
-  return used;
+// Words an admin can use instead of product IDs when creating a promotion.
+// Matching by category keeps promotions working when product IDs change.
+function productIdsForCategoryWord(word) {
+  const w = String(word || "").trim().toLowerCase();
+  const matches = product => {
+    const category = String(product.category || "").toLowerCase();
+    if (w === "all") return true;
+    if (w === "pouches" || w === "pouch") return category === "research compounds" || /pouch/i.test(`${product.name} ${product.subtitle || ""}`);
+    if (w === "peps" || w === "peptides" || w === "peptide") return category === "peps" && product.section !== "Supplies";
+    if (w === "orals" || w === "oral") return category === "orals";
+    if (w === "oils" || w === "oil") return category === "oils";
+    if (w === "pharma") return category === "pharma";
+    return false;
+  };
+  return [...productsById.values()].filter(matches).map(product => Number(product.id));
 }
 
-const POUCH_IDS = new Set([
-  210, 211, 212, 213, 214,
-  431, 432, 434, 435, 436,
-  454, 455, 456, 457, 458, 459, 460, 461, 462,
-  471
-]);
-const SLU_IDS = new Set([210, 211, 213, 456]);
-const BAM_IDS = new Set([211, 212, 214, 454, 460]);
-const ATX_IDS = new Set([212, 435, 461, 462]);
-
-const INJ_ORAL_IDS = new Set([101, 102, 103]);
-const TEST_IDS = new Set([105, 106, 107, 108]);
-const INJ_PRE_IDS = new Set([104]);
-
-function calculateInjectableDeals(lineItems) {
-  const unitsById = new Map();
-  for (const item of lineItems || []) {
-    const id = Number(item.id);
-    if (!INJ_ORAL_IDS.has(id) && !TEST_IDS.has(id) && !INJ_PRE_IDS.has(id)) continue;
-    const qty = Number(item.quantity || 0);
-    const price = Number(item.pricePence || 0);
-    if (qty < 1 || price <= 0) continue;
-    const existing = unitsById.get(id) || { id, name: item.name, price, qty: 0 };
-    existing.qty += qty;
-    unitsById.set(id, existing);
-  }
-
-  const discountById = new Map();
-  let multiBuyDiscount = 0;
-
-  for (const [id, item] of unitsById) {
-    if (!INJ_ORAL_IDS.has(id)) continue;
-    let discount = 0;
-    if (item.qty >= 2) discount += Math.round(item.price * 0.15);
-    if (item.qty >= 3) discount += Math.round(item.price * (item.qty - 2) * 0.2);
-    if (discount > 0) {
-      discountById.set(id, discount);
-      multiBuyDiscount += discount;
-    }
-  }
-
-  const hasTest = [...unitsById.keys()].some(id => TEST_IDS.has(id));
-  const hasPre = [...unitsById.keys()].some(id => INJ_PRE_IDS.has(id));
-  let stackDiscount = 0;
-
-  if (hasTest && hasPre) {
-    for (const item of unitsById.values()) {
-      if (!TEST_IDS.has(item.id) && !INJ_PRE_IDS.has(item.id)) continue;
-      const twenty = Math.round(item.price * item.qty * 0.2);
-      const already = discountById.get(item.id) || 0;
-      stackDiscount += Math.max(0, twenty - already);
-    }
-  }
-
-  return { multiBuyDiscount, stackDiscount, total: multiBuyDiscount + stackDiscount };
-}
-
-function calculatePouchDeals(lineItems) {
-  const unitsById = new Map();
-  for (const item of lineItems || []) {
-    const id = Number(item.id);
-    if (!POUCH_IDS.has(id)) continue;
-    const qty = Number(item.quantity || 0);
-    const price = Number(item.pricePence || 0);
-    if (qty < 1 || price <= 0) continue;
-    const existing = unitsById.get(id) || { id, name: item.name, price, qty: 0 };
-    existing.qty += qty;
-    unitsById.set(id, existing);
-  }
-
-  const discountById = new Map();
-  let multiBuyDiscount = 0;
-
-  for (const [id, item] of unitsById) {
-    let discount = 0;
-    if (item.qty >= 2) discount += Math.round(item.price * 0.15);
-    if (item.qty >= 3) discount += Math.round(item.price * (item.qty - 2) * 0.2);
-    if (discount > 0) {
-      discountById.set(id, discount);
-      multiBuyDiscount += discount;
-    }
-  }
-
-  const hasSlu = [...unitsById.keys()].some(id => SLU_IDS.has(id));
-  const hasBam = [...unitsById.keys()].some(id => BAM_IDS.has(id));
-  const hasAtx = [...unitsById.keys()].some(id => ATX_IDS.has(id));
-  let stackDiscount = 0;
-  const stackIds = [];
-
-  if (hasSlu && hasBam && hasAtx) {
-    const pick = set => [...unitsById.values()].find(item => set.has(item.id));
-    for (const item of [pick(SLU_IDS), pick(BAM_IDS), pick(ATX_IDS)]) {
-      if (!item) continue;
-      const twenty = Math.round(item.price * item.qty * 0.2);
-      const already = discountById.get(item.id) || 0;
-      const extra = Math.max(0, twenty - already);
-      stackDiscount += extra;
-      stackIds.push(item.id);
-    }
-  }
-
-  return { multiBuyDiscount, stackDiscount, stackIds, total: multiBuyDiscount + stackDiscount };
-}
+const CATEGORY_WORDS = ["all", "pouches", "pouch", "peps", "peptides", "peptide", "orals", "oral", "oils", "oil", "pharma"];
 
 function calculatePromotionDiscount(lineItems, promotions, telegramId) {
   const active = (promotions || []).filter(promo => promo.active);
@@ -315,11 +185,13 @@ function calculatePromotionDiscount(lineItems, promotions, telegramId) {
     const eligibleIds = new Set((promo.productIds || []).map(Number));
     const promoCats = new Set((promo.categories || []).map(c => String(c).toLowerCase()));
     const units = [];
+    const matchedIds = new Set();
 
     for (const item of lineItems) {
       const product = productsById.get(Number(item.id));
       const inCat = promoCats.size && product && promoCats.has(String(product.category||"").toLowerCase());
       if (!eligibleIds.has(Number(item.id)) && !inCat) continue;
+      matchedIds.add(Number(item.id));
       const qty = Number(item.quantity || 0);
       const price = Number(item.pricePence || 0);
       for (let i = 0; i < qty; i += 1) {
@@ -336,7 +208,18 @@ function calculatePromotionDiscount(lineItems, promotions, telegramId) {
     let discount = 0;
     let bundles = 0;
 
-    if (promo.type === "cheapest_free") {
+    if (promo.type === "cheapest_half") {
+      // Buy N (default 2): items are grouped from the most expensive down and
+      // the cheapest item in each complete group is half price.
+      const need = Math.max(2, Number(promo.requiredQuantity || 2));
+      const groups = Math.floor(units.length / need);
+      if (!groups) continue;
+      const sorted = units.slice().sort((a, b) => b.pricePence - a.pricePence);
+      for (let g = 0; g < groups; g += 1) {
+        discount += Math.round(sorted[g * need + need - 1].pricePence / 2);
+      }
+      bundles = groups;
+    } else if (promo.type === "cheapest_free") {
       const need = Math.max(2, Number(promo.requiredQuantity || 3));
       const groups = Math.floor(units.length / need);
       if (!groups) continue;
@@ -401,7 +284,9 @@ function calculatePromotionDiscount(lineItems, promotions, telegramId) {
       type: promo.type,
       discountPence: discount,
       bundles,
-      productIds: [...eligibleIds],
+      // Every product this promo actually matched, including category matches,
+      // so overlap checks and the storewide 5%/10% split see them.
+      productIds: [...new Set([...eligibleIds, ...matchedIds])],
       stackWithDeals: promo.stackWithDeals !== false,
       stackWithAffiliate: promo.stackWithAffiliate !== false
     });
@@ -429,7 +314,13 @@ function formatPromotion(promo, money) {
   const status = promo.active ? "🟢 ACTIVE" : "🔴 PAUSED";
   let rule = "";
 
-  if (promo.type === "fixed_bundle") {
+  if (promo.type === "cheapest_half") {
+    rule = `Buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`;
+  } else if (promo.type === "cheapest_free") {
+    rule = `Buy ${Math.max(2, Number(promo.requiredQuantity || 3))}, cheapest free`;
+  } else if (promo.type === "multibuy") {
+    rule = "2nd 15% off, 3 or more 20% off";
+  } else if (promo.type === "fixed_bundle") {
     rule = `${promo.requiredQuantity} for ${money(promo.bundlePricePence)}`;
   } else if (promo.type === "fixed_amount") {
     rule = `${money(promo.discountPence)} off each eligible unit`;
@@ -589,6 +480,11 @@ const STOREWIDE_PROMO_DEFAULTS = {
    EXPRESS
    ========================================================= */
 
+// Render (and most hosts) sit behind a reverse proxy. Without this, req.ip is the
+// proxy's address and every visitor shares one rate-limit bucket and one ban.
+// TRUST_PROXY is the number of proxy hops in front of the app (default 1).
+app.set("trust proxy", Number.isFinite(Number(process.env.TRUST_PROXY)) ? Number(process.env.TRUST_PROXY) : 1);
+
 app.use(express.json({ limit: "1mb" }));
 
 /* =========================================================
@@ -597,15 +493,16 @@ app.use(express.json({ limit: "1mb" }));
 const banList = new Map(); // ip -> { until, strikes }
 
 function isBanned(ip) {
+  // Strike records are kept after a ban ends (so strikes keep adding up) and
+  // are cleared by the housekeeping timer once they are an hour old.
   const b = banList.get(ip);
-  if (!b) return false;
-  if (Date.now() > b.until) { banList.delete(ip); return false; }
-  return true;
+  return Boolean(b && b.until && Date.now() < b.until);
 }
 
 function strike(ip) {
   const b = banList.get(ip) || { strikes: 0, until: 0 };
   b.strikes++;
+  b.lastStrikeAt = Date.now();
   if (b.strikes >= 5) b.until = Date.now() + 60 * 60 * 1000; // 1 hour
   else if (b.strikes >= 3) b.until = Date.now() + 10 * 60 * 1000; // 10 min
   banList.set(ip, b);
@@ -627,20 +524,6 @@ app.use((req, res, next) => {
   next();
 });
 
-const csrfTokens = new Map();
-app.get("/api/csrf", (req, res) => {
-  const token = randomUUID();
-  csrfTokens.set(token, Date.now() + 30 * 60 * 1000);
-  res.json({ token });
-});
-
-function checkCsrf(req, res, next) {
-  if (req.method !== "POST") return next();
-  const token = req.headers["x-csrf-token"] || req.body?._csrf;
-  const exp = csrfTokens.get(token);
-  if (!token || !exp || Date.now() > exp) return res.status(403).json({ error: "Invalid session." });
-  next();
-}
 
 
 /* =========================================================
@@ -708,7 +591,7 @@ app.use((req, res, next) => {
 });
 
 app.get("/api/admin/security-log", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   res.json(securityLog.slice(0, 100));
 });
 
@@ -725,9 +608,11 @@ app.use((req, res, next) => {
 });
 
 const rateBuckets = new Map();
-function rateLimit(windowMs, max) {
+function rateLimit(name, windowMs, max) {
   return (req, res, next) => {
-    const key = req.ip || req.socket.remoteAddress || "unknown";
+    // Each limiter has its own bucket so, e.g., order requests do not use up
+    // the login-code allowance.
+    const key = `${name}:${req.ip || req.socket.remoteAddress || "unknown"}`;
     const now = Date.now();
     let bucket = rateBuckets.get(key) || { count: 0, reset: now + windowMs };
     if (now > bucket.reset) bucket = { count: 0, reset: now + windowMs };
@@ -737,9 +622,24 @@ function rateLimit(windowMs, max) {
     next();
   };
 }
-app.use("/api/site/request-code", rateLimit(60_000, 5));
-app.use("/api/site/verify-code", rateLimit(60_000, 10));
-app.use("/api/orders", rateLimit(60_000, 20));
+app.use("/api/site/request-code", rateLimit("site-request", 60_000, 5));
+app.use("/api/site/verify-code", rateLimit("site-verify", 60_000, 10));
+app.use("/api/admin/passkey-login", rateLimit("admin-passkey", 60_000, 10));
+app.use("/api/admin/verify-code", rateLimit("admin-verify", 60_000, 10));
+app.use("/api/account", rateLimit("account", 60_000, 10));
+app.use("/api/store-credit", rateLimit("store-credit", 60_000, 20));
+app.use("/api/basket-live", rateLimit("basket-live", 60_000, 60));
+app.use("/api/orders", rateLimit("orders", 60_000, 20));
+
+// Housekeeping so in-memory maps cannot grow without limit.
+const housekeepingTimer = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) if (now > bucket.reset) rateBuckets.delete(key);
+  for (const [ip, ban] of banList) {
+    if (now > (ban.until || 0) && now - (ban.lastStrikeAt || 0) > 60 * 60 * 1000) banList.delete(ip);
+  }
+}, 10 * 60 * 1000);
+housekeepingTimer.unref?.();
 
 
 /* =========================================================
@@ -926,19 +826,6 @@ const setInventoryStmt = db.prepare(`
   ON CONFLICT(product_id) DO UPDATE SET stock = excluded.stock
 `);
 
-const reserveInventoryStmt = db.prepare(`
-  UPDATE inventory
-  SET stock = stock - ?
-  WHERE product_id = ?
-    AND stock >= ?
-`);
-
-const restoreInventoryStmt = db.prepare(`
-  UPDATE inventory
-  SET stock = stock + ?
-  WHERE product_id = ?
-`);
-
 /* =========================================================
    PRODUCT CATALOGUE
    ========================================================= */
@@ -949,22 +836,82 @@ const PRODUCTS_FILE = path.join(DATA_DIR, "products.json");
 const BUNDLED_PRODUCTS = path.join(__dirname, "public", "products.json");
 
 function saveProductsFile() {
-  const clean = products.map(({ priceOverridden, cataloguePricePence, ...item }) => item);
+  // Saved catalogue lives in DATA_DIR so admin edits survive restarts and
+  // redeploys (when DATA_DIR is a persistent disk). The bundled
+  // public/products.json is left untouched so the deploy stays read-only.
+  const clean = products.map(({ priceOverridden, cataloguePricePence, ...item }) => {
+    const live = getInventoryStmt.get(Number(item.id));
+    return live ? { ...item, stock: Number(live.stock) } : item;
+  });
   writeFileSync(PRODUCTS_FILE, JSON.stringify(clean, null, 2));
-  try { writeFileSync(BUNDLED_PRODUCTS, JSON.stringify(clean, null, 2)); } catch {}
+}
+
+/**
+ * Builds the catalogue on startup without throwing away sales.
+ *
+ * - Live stock is the inventory table. It is never reset just because the
+ *   server restarted.
+ * - Admin edits are kept in DATA_DIR/products.json.
+ * - Editing an entry in public/products.json and redeploying still works:
+ *   an entry that changed since the last boot replaces the saved one, and if
+ *   its stock number changed that becomes the new live stock.
+ */
+function loadCatalogue() {
+  const bundled = JSON.parse(readFileSync(BUNDLED_PRODUCTS, "utf8"));
+  if (!Array.isArray(bundled)) throw new Error("public/products.json must contain an array.");
+
+  let saved = null;
+  if (path.resolve(PRODUCTS_FILE) !== path.resolve(BUNDLED_PRODUCTS) && existsSync(PRODUCTS_FILE)) {
+    try {
+      const parsed = JSON.parse(readFileSync(PRODUCTS_FILE, "utf8"));
+      if (Array.isArray(parsed)) saved = parsed;
+    } catch (err) {
+      console.error("Saved catalogue unreadable, using bundled products.json:", err?.message || err);
+    }
+  }
+
+  const seenKey = id => `bundled_product:${id}`;
+  const firstRun = !db.prepare("SELECT 1 FROM meta WHERE key LIKE 'bundled_product:%' LIMIT 1").get();
+  const byId = new Map((saved || bundled).map(item => [Number(item.id), item]));
+
+  for (const item of bundled) {
+    const id = Number(item.id);
+    if (!Number.isInteger(id)) continue;
+    const snapshot = JSON.stringify(item);
+    const lastSeen = getMetaValue(seenKey(id));
+    const hasRow = getInventoryStmt.get(id) !== undefined;
+
+    if (!byId.has(id)) {
+      byId.set(id, item);
+    } else if (!firstRun && lastSeen !== snapshot) {
+      byId.set(id, item);
+    }
+
+    const stock = Number(item.stock);
+    const cleanStock = Number.isFinite(stock) ? Math.max(0, Math.floor(stock)) : 0;
+    let previousStock = null;
+    try { previousStock = lastSeen ? Number(JSON.parse(lastSeen).stock) : null; } catch {}
+    if (!hasRow) {
+      insertInventoryStmt.run(id, cleanStock);
+    } else if (!firstRun && lastSeen && previousStock !== stock) {
+      setInventoryStmt.run(id, cleanStock);
+      console.log(`Catalogue: stock for #${id} set to ${cleanStock} from public/products.json`);
+    }
+    setMetaValue(seenKey(id), snapshot);
+  }
+
+  const list = [...byId.values()];
+  for (const item of list) {
+    if (getInventoryStmt.get(Number(item.id)) === undefined) {
+      const stock = Number(item.stock);
+      insertInventoryStmt.run(Number(item.id), Number.isFinite(stock) ? Math.max(0, Math.floor(stock)) : 0);
+    }
+  }
+  return list;
 }
 
 try {
-  const source = BUNDLED_PRODUCTS;
-  products = JSON.parse(readFileSync(source, "utf8"));
-  try { writeFileSync(PRODUCTS_FILE, JSON.stringify(products, null, 2)); } catch {}
-  for (const product of products) {
-    setInventoryStmt.run(Number(product.id), Number(product.stock || 0));
-  }
-
-  if (!Array.isArray(products)) {
-    throw new Error("products.json must contain an array.");
-  }
+  products = loadCatalogue();
 } catch (err) {
   console.error("PRODUCT LOAD ERROR:", err);
   process.exit(1);
@@ -977,25 +924,6 @@ const productsById = new Map(
   ])
 );
 
-/* =========================================================
-   INITIALISE LIVE INVENTORY
-   ========================================================= */
-
-for (const product of products) {
-  const id = Number(product.id);
-  const originalStock = Number(product.stock);
-
-  if (!Number.isInteger(id)) {
-    continue;
-  }
-
-  if (Number.isFinite(originalStock)) {
-    insertInventoryStmt.run(
-      id,
-      Math.max(0, Math.floor(originalStock))
-    );
-  }
-}
 
 /* =========================================================
    LIVE PRODUCT HELPERS
@@ -1105,60 +1033,68 @@ app.post("/api/restock-alerts", (req, res) => {
 
 app.post("/api/orders/:id/add-items", async (req, res) => {
   const order = orders.get(Number(req.params.id));
-  const telegramId = verifiedTelegramId(req.body?.initData);
   if (!order) return res.status(404).json({ error: "Order not found." });
+  const buyer = getBuyer(req);
+  if (!buyer || !order.telegramId || String(order.telegramId) !== buyer.id) {
+    return res.status(403).json({ error: "Open the shop from Telegram to add to your order." });
+  }
+  if (order.paymentStatus === "awaiting_payment" && reservationHasExpired(order)) {
+    expireOrderReservation(order);
+  }
   if (order.paymentStatus !== "awaiting_payment") return res.status(400).json({ error: "You can only add items before you pay." });
-  if (telegramId && String(order.telegramId || "") !== String(telegramId)) return res.status(403).json({ error: "This is not your order." });
+
+  // Validate everything first so a failure leaves the order untouched.
   const items = Array.isArray(req.body?.items) ? req.body.items : [];
-  const toReserve = [];
-  let addedPence = 0;
+  const wanted = new Map();
   for (const raw of items) {
-    const product = productsById.get(Number(raw.id));
-    const quantity = Number(raw.quantity);
+    const product = productsById.get(Number(raw?.id));
+    const quantity = Number(raw?.quantity);
     if (!product || !Number.isInteger(quantity) || quantity < 1) continue;
-    const live = getLiveStock(product.id);
-    if (live === null || quantity > live) return res.status(400).json({ error: `Not enough stock for ${product.name}.` });
-    toReserve.push({ id: product.id, name: product.name, quantity });
+    wanted.set(Number(product.id), (wanted.get(Number(product.id)) || 0) + quantity);
+  }
+  const newLines = [];
+  let addedPence = 0;
+  for (const [id, quantity] of wanted) {
+    const product = productsById.get(id);
+    // Stock held by this order is already excluded from "available".
+    const available = getAvailableStock(id);
+    if (available === null || quantity > available) {
+      return res.status(400).json({ error: `Not enough stock for ${product.name}. Available: ${available ?? 0}.` });
+    }
     const price = getEffectivePricePence(product, promotionsApi.getPriceOverride);
-    order.items.push({ id: product.id, name: product.name, subtitle: product.subtitle || "", quantity, pricePence: price, lineTotalPence: price * quantity });
+    newLines.push({ id, name: product.name, subtitle: product.subtitle || "", quantity, pricePence: price, lineTotalPence: price * quantity });
     addedPence += price * quantity;
   }
   if (!addedPence) return res.status(400).json({ error: "Nothing to add." });
 
-  db.exec("BEGIN IMMEDIATE");
-  try {
-    for (const item of toReserve) {
-      const result = reserveInventoryStmt.run(item.quantity, Number(item.id), item.quantity);
-      if (Number(result.changes || 0) !== 1) throw new Error(`Not enough stock for ${item.name}.`);
-    }
-    db.exec("COMMIT");
-  } catch (err) {
-    db.exec("ROLLBACK");
-    return res.status(400).json({ error: err.message || "Could not reserve stock for the added items." });
-  }
-
+  // Added items join the order's existing stock hold; they are deducted once,
+  // together with the rest of the order, when payment is confirmed.
+  order.items.push(...newLines);
   order.subtotalPence = Number(order.subtotalPence || 0) + addedPence;
   order.totalPence = Number(order.totalPence || 0) + addedPence;
+  saveOrder(order);
   order.quotedUsdt = await getUsdtQuote(order.totalPence);
   saveOrder(order);
   res.json({ ok: true, orderId: order.orderId, totalPence: order.totalPence, quotedUsdt: order.quotedUsdt });
 });
 
 app.get("/api/store-credit", (req, res) => {
-  const telegramId = verifiedTelegramId(req.query.initData) || String(req.query.telegramId || "");
-  res.json({ balancePence: getCustomerCredit(telegramId) });
+  const buyer = getBuyer(req);
+  if (!buyer) return res.json({ balancePence: 0 });
+  res.json({ balancePence: getCustomerCredit(buyer.id) });
 });
 
 app.post("/api/store-credit/redeem", (req, res) => {
-  const telegramId = verifiedTelegramId(req.body?.initData) || String(req.body?.telegramId || "");
-  if (!telegramId) return res.status(400).json({ error: "Open the shop from Telegram to redeem credit." });
+  const buyer = getBuyer(req);
+  if (!buyer) return res.status(400).json({ error: "Open the shop from Telegram to redeem credit." });
+  const telegramId = buyer.id;
   const balance = getCustomerCredit(telegramId);
   if (balance <= 0) return res.status(400).json({ error: "No store credit to redeem." });
-  const amount = Math.min(Number(req.body?.amountPence || balance), balance);
-  if (amount <= 0) return res.status(400).json({ error: "Enter an amount to redeem." });
-  const code = "SC" + Math.random().toString(36).slice(2, 8).toUpperCase();
-  takeCustomerCredit(telegramId, amount);
-  saveReferralEarnings(code, { owner: "@" + telegramId, balancePence: amount, cashOnly: false, oneTime: true });
+  const requested = req.body?.amountPence === undefined ? balance : Math.floor(Number(req.body.amountPence));
+  if (!Number.isFinite(requested) || requested <= 0) return res.status(400).json({ error: "Enter an amount to redeem." });
+  const amount = Math.min(requested, balance);
+  const code = issueStoreCreditCode(telegramId, amount);
+  sendStoreCreditCode(telegramId, code, amount).catch(() => {});
   res.json({ ok: true, code, amountPence: amount, remainingPence: getCustomerCredit(telegramId) });
 });
 
@@ -1199,16 +1135,29 @@ app.get("/api/spend-threshold", (_req, res) => {
 
 
 app.post("/api/basket-live", (req, res) => {
-  const id = String(req.body?.telegramId || req.body?.username || "").trim();
-  if (!id) return res.json({ ok: false });
-  const items = Array.isArray(req.body?.items) ? req.body.items : [];
-  if (!items.length) liveBaskets.delete(id);
-  else liveBaskets.set(id, {
-    telegramId: String(req.body?.telegramId || ""),
-    updatedAt: new Date().toISOString(),
+  // Only signed-in Telegram users are tracked, because the bot later DMs this
+  // ID a reminder. Unverified IDs would let anyone make the bot message anyone.
+  const buyer = getBuyer(req);
+  if (!buyer) return res.json({ ok: false });
+  const id = buyer.id;
+  const items = (Array.isArray(req.body?.items) ? req.body.items : [])
+    .slice(0, 100)
+    .map(item => ({
+      id: Number(item?.id),
+      name: String(item?.name || "").slice(0, 120),
+      quantity: Math.max(0, Math.min(1000, Math.floor(Number(item?.quantity) || 0)))
+    }))
+    .filter(item => productsById.has(item.id) && item.quantity > 0);
+  if (!items.length) {
+    liveBaskets.delete(id);
+    return res.json({ ok: true });
+  }
+  if (!liveBaskets.has(id) && liveBaskets.size >= 5000) return res.json({ ok: false });
+  liveBaskets.set(id, {
+    telegramId: id,
     nudged: false,
-    name: req.body?.name || "",
-    username: req.body?.username || "",
+    name: String(req.body?.name || "").slice(0, 80),
+    username: buyer.username || "",
     items,
     updatedAt: new Date().toISOString()
   });
@@ -1216,48 +1165,10 @@ app.post("/api/basket-live", (req, res) => {
 });
 
 app.post("/api/basket-quote", (req, res) => {
-  const items = Array.isArray(req.body?.items) ? req.body.items : [];
-  const lineItems = [];
-  let subtotalPence = 0;
-
-  for (const rawItem of items) {
-    const id = Number(rawItem?.id);
-    const quantity = Number(rawItem?.quantity);
-    const product = productsById.get(id);
-    if (!product || !Number.isInteger(quantity) || quantity <= 0) continue;
-    const pricePence = getEffectivePricePence(product, promotionsApi.getPriceOverride);
-    subtotalPence += pricePence * quantity;
-    lineItems.push({
-      id,
-      name: product.name,
-      quantity,
-      pricePence
-    });
-  }
-
-  const promotionResult = calculatePromotionDiscount(
-    lineItems,
-    promotionsApi.loadPromotions().filter(promo => promo.active)
-  );
-  const pouchDeals = calculatePouchDeals(lineItems);
-  const injDeals = calculateInjectableDeals(lineItems);
-  const pouchDiscountPence = pouchDeals.total + injDeals.total;
-  const applied = [...promotionResult.applied];
-  if (pouchDeals.multiBuyDiscount > 0) applied.push({ name: "Pouch multi-buy", discountPence: pouchDeals.multiBuyDiscount });
-  if (pouchDeals.stackDiscount > 0) applied.push({ name: "Cutting stack", discountPence: pouchDeals.stackDiscount });
-  if (injDeals.multiBuyDiscount > 0) applied.push({ name: "Injectable oral multi-buy", discountPence: injDeals.multiBuyDiscount });
-  if (injDeals.stackDiscount > 0) applied.push({ name: "Test + pre-workout", discountPence: injDeals.stackDiscount });
-
-  const spendPromo = getSpendThresholdPromo();
-  const spendThresholdDiscountPence = spendThresholdDiscountForSubtotal(subtotalPence, spendPromo);
-
-  return res.json({
-    subtotalPence,
-    promotionDiscountPence: promotionResult.promotionDiscountPence + pouchDiscountPence,
-    appliedPromotions: applied,
-    spendThresholdDiscountPence,
-    spendThreshold: spendPromo.active ? { minPence: spendPromo.minPence, percent: spendPromo.percent, applied: spendThresholdDiscountPence > 0 } : null,
-    totalBeforeCodesPence: Math.max(0, subtotalPence - promotionResult.promotionDiscountPence - pouchDiscountPence - spendThresholdDiscountPence),
+  const priced = priceBasket(req.body || {}, getBuyer(req));
+  if (priced.error) return res.status(priced.status || 400).json({ error: priced.error });
+  res.json({
+    ...publicQuote(priced),
     note: "Promotion is applied before referral codes, store credit, and shipping."
   });
 });
@@ -1294,7 +1205,7 @@ function siteName(product) {
 const customerSessions = new Map();
 
 function makeCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(randomInt(100000, 1000000));
 }
 
 app.post("/api/account/start", (req, res) => {
@@ -1319,15 +1230,17 @@ app.post("/api/account/start", (req, res) => {
 
   db.prepare(`INSERT INTO verification_codes (id, customer_id, code, method, expires_at) VALUES (?, ?, ?, ?, ?)`).run(randomUUID(), customerId, code, method, expires);
 
-  // Phone: stub (log only). Telegram: send via bot if available.
-  if (method === "phone") {
-    console.log(`[SMS STUB] Code for ${cleanPhone}: ${code}`);
-  } else if (process.env.TELEGRAM_BOT_TOKEN && cleanTg) {
-    console.log(`[TG] Code for @${cleanTg}: ${code}`);
+  // The code is never returned in the response: that would let anyone verify
+  // any phone number or Telegram handle.
+  if (method === "telegram") {
+    const user = findUserByHandle(cleanTg);
+    if (user?.telegram_id) {
+      safeSendMessage(user.telegram_id, `🔐 Kage Supps verification code\n\n${code}\n\nThis expires in 15 minutes.`).catch(() => {});
+    }
+    return res.json({ ok: true, method, message: "If that Telegram account has started the bot, a code has been sent there." });
   }
-
-  // Temporary: return code so website flow can be tested until Twilio is wired
-  res.json({ ok: true, method, message: method === "phone" ? "Code sent to phone." : "Code sent via Telegram.", code });
+  // SMS is not wired up yet, so phone verification cannot complete.
+  res.status(503).json({ error: "Phone verification is not available yet. Use your Telegram username instead." });
 });
 
 app.post("/api/account/verify", (req, res) => {
@@ -1338,7 +1251,10 @@ app.post("/api/account/verify", (req, res) => {
   if (!row) return res.status(400).json({ error: "No pending verification." });
 
   const vc = db.prepare(`SELECT * FROM verification_codes WHERE customer_id = ? AND code = ? AND used = 0 AND expires_at > ? ORDER BY expires_at DESC LIMIT 1`).get(row.id, String(code || ""), new Date().toISOString());
-  if (!vc) return res.status(400).json({ error: "Invalid or expired code." });
+  if (!vc) {
+    strike(req.ip || "unknown");
+    return res.status(400).json({ error: "Invalid or expired code." });
+  }
 
   db.prepare(`UPDATE verification_codes SET used = 1 WHERE id = ?`).run(vc.id);
   db.prepare(`UPDATE customers SET verified = 1, verified_at = ? WHERE id = ?`).run(new Date().toISOString(), row.id);
@@ -1361,8 +1277,8 @@ app.post("/api/site/request-code", async (req, res) => {
   if (!handle) return res.status(400).json({ error: "Enter your Telegram username." });
   const user = findUserByHandle(handle);
   if (!user?.telegram_id) return res.status(404).json({ error: "No account found for that username. Open the bot and tap Start first." });
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  siteCodes.set(handle, { code, telegramId: String(user.telegram_id), expires: Date.now() + 10 * 60 * 1000 });
+  const code = makeCode();
+  siteCodes.set(handle, { code, telegramId: String(user.telegram_id), expires: Date.now() + 10 * 60 * 1000, attempts: 0 });
   await safeSendMessage(user.telegram_id, `🔐 Kage Supps website code\n\n${code}\n\nThis expires in 10 minutes. If you didn't ask for it, ignore this message.`);
   res.json({ ok: true });
 });
@@ -1371,6 +1287,11 @@ app.post("/api/site/verify-code", (req, res) => {
   const handle = String(req.body?.handle || "").replace(/^@/, "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
   const entry = siteCodes.get(handle);
+  if (entry && entry.code !== code) {
+    // Five wrong guesses burns the code, so it cannot be brute-forced.
+    entry.attempts = (entry.attempts || 0) + 1;
+    if (entry.attempts >= 5) siteCodes.delete(handle);
+  }
   if (!entry || entry.expires < Date.now() || entry.code !== code) return res.status(400).json({ error: "Code is wrong or expired." });
   siteCodes.delete(handle);
   const token = randomUUID();
@@ -1429,7 +1350,7 @@ app.get("/api/site/products", (_req, res) => {
 });
 
 app.post("/api/site/products", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const { name, category, strength, price, description } = req.body || {};
   if (!name || !category || !Number.isFinite(Number(price))) {
     return res.status(400).json({ error: "Name, category and price are required." });
@@ -1491,7 +1412,7 @@ function guessCategory(name) {
 }
 
 app.post("/api/site/products/bulk", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required. Sign in again with an admin Telegram." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required. Sign in again with an admin Telegram." });
   const lines = String(req.body?.text || "").split(/\n+/).map(line => line.trim()).filter(Boolean);
   const items = loadSiteProducts();
   const added = [];
@@ -1546,7 +1467,7 @@ app.post("/api/site/products/bulk", (req, res) => {
 });
 
 app.delete("/api/site/products/:id", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   saveSiteProducts(loadSiteProducts().filter(item => item.id !== req.params.id));
   res.json({ ok: true });
 });
@@ -1556,12 +1477,12 @@ app.delete("/api/site/products/:id", (req, res) => {
    ========================================================= */
 
 app.get("/api/manage/products", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   res.json(products);
 });
 
 app.put("/api/manage/products/:id", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const id = Number(req.params.id);
   if (!Number.isFinite(id)) return res.status(400).json({ error: "Invalid product id." });
   const idx = products.findIndex(p => Number(p.id) === id);
@@ -1574,6 +1495,11 @@ app.put("/api/manage/products/:id", (req, res) => {
       const n = Number(updates[key]);
       if (!Number.isFinite(n) || n < 0) return res.status(400).json({ error: `${key} must be a non-negative number.` });
       products[idx][key] = Math.round(n);
+      if (key === "stock") {
+        const oldStock = getLiveStock(id);
+        setInventoryStmt.run(id, Math.round(n));
+        notifyRestockIfBack(id, oldStock, Math.round(n)).catch(() => {});
+      }
     } else {
       const s = String(updates[key] ?? "").trim().slice(0, 200);
       if (key === "name" && !s) return res.status(400).json({ error: "Name cannot be empty." });
@@ -1585,7 +1511,7 @@ app.put("/api/manage/products/:id", (req, res) => {
 });
 
 app.post("/api/manage/products", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const b = req.body || {};
   if (!b.name || !b.category || !Number.isFinite(Number(b.pricePence))) {
     return res.status(400).json({ error: "name, category and pricePence required." });
@@ -1604,12 +1530,13 @@ app.post("/api/manage/products", (req, res) => {
   };
   products.push(product);
   productsById.set(newId, product);
+  setInventoryStmt.run(newId, Math.max(0, Math.floor(product.stock)));
   saveProductsFile();
   res.json({ ok: true, product });
 });
 
 app.delete("/api/manage/products/:id", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const id = Number(req.params.id);
   const before = products.length;
   products = products.filter(p => Number(p.id) !== id);
@@ -1620,14 +1547,24 @@ app.delete("/api/manage/products/:id", (req, res) => {
 });
 
 app.post("/api/manage/products/raw", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   try {
-    const parsed = JSON.parse(req.body.json || "[]");
+    const parsed = JSON.parse(req.body?.json || "[]");
     if (!Array.isArray(parsed)) throw new Error("Must be an array");
+    for (const p of parsed) {
+      if (!p || !Number.isInteger(Number(p.id)) || !p.name || !Number.isFinite(Number(p.pricePence))) {
+        throw new Error("Every product needs a numeric id, a name and pricePence.");
+      }
+    }
     products.length = 0;
     products.push(...parsed);
     productsById.clear();
-    for (const p of products) productsById.set(Number(p.id), p);
+    for (const p of products) {
+      productsById.set(Number(p.id), p);
+      // Raw JSON is an explicit admin edit, so its stock numbers become live stock.
+      const stock = Number(p.stock);
+      setInventoryStmt.run(Number(p.id), Number.isFinite(stock) ? Math.max(0, Math.floor(stock)) : 0);
+    }
     saveProductsFile();
     res.json({ ok: true, count: products.length });
   } catch (err) {
@@ -1648,43 +1585,62 @@ const adminCodes = new Map();
 app.post("/api/admin/request-code", (req, res) => {
   const phone = normalisePhone(req.body?.phone);
   if (!isAdminPhone(phone)) return res.status(403).json({ error: "Not an admin phone." });
-  const code = String(Math.floor(100000 + Math.random() * 900000));
-  adminCodes.set(phone, { code, expires: Date.now() + 10 * 60 * 1000 });
-  console.log(`[ADMIN SMS] ${phone}: ${code}`);
+  const code = makeCode();
+  adminCodes.set(phone, { code, expires: Date.now() + 10 * 60 * 1000, attempts: 0 });
+  console.log(`[ADMIN SMS] code requested for an admin phone ending ${phone.slice(-3)} (SMS not configured)`);
   // TODO: send via Twilio when configured
   res.json({ ok: true });
 });
 
 app.post("/api/admin/verify-code", (req, res) => {
-  const phone = String(req.body?.phone || "").replace(/\D/g, "");
+  const phone = normalisePhone(req.body?.phone);
   const code = String(req.body?.code || "");
   const rec = adminCodes.get(phone);
+  if (rec && rec.code !== code) {
+    rec.attempts = (rec.attempts || 0) + 1;
+    if (rec.attempts >= 5) adminCodes.delete(phone);
+  }
   if (!rec || rec.code !== code || Date.now() > rec.expires) return res.status(400).json({ error: "Invalid or expired code." });
   adminCodes.delete(phone);
   const token = randomUUID();
-  adminSessions.set(token, { phone, admin: true });
+  adminSessions.set(token, { phone, admin: true, createdAt: Date.now() });
   res.json({ ok: true, token });
 });
 
+const ADMIN_SESSION_MS = 12 * 60 * 60 * 1000;
+
 function adminAuth(req) {
   const token = String(req.headers["x-admin-token"] || "");
-  return adminSessions.get(token) || null;
+  const session = adminSessions.get(token);
+  if (!session) return null;
+  if (session.createdAt && Date.now() - session.createdAt > ADMIN_SESSION_MS) {
+    adminSessions.delete(token);
+    return null;
+  }
+  return session;
+}
+
+// The /manage panel logs in with a passkey (x-admin-token); the packing page
+// and website log in through Telegram (x-site-token). Both are real admin
+// sessions, so every admin endpoint accepts either.
+function anyAdmin(req) {
+  return adminAuth(req) || siteAdmin(req);
 }
 
 app.get("/api/admin/dashboard", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const customers = db.prepare("SELECT COUNT(*) as c FROM customers WHERE verified = 1").get()?.c || 0;
   res.json({ ordersToday: 0, pending: 0, customers, products: products.length });
 });
 
 app.get("/api/admin/customers", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const rows = db.prepare("SELECT id, phone, telegram, verified, method, created_at FROM customers ORDER BY created_at DESC").all();
   res.json(rows);
 });
 
 app.post("/api/admin/customers/:id/toggle", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   db.prepare("UPDATE customers SET verified = 1 - verified WHERE id = ?").run(req.params.id);
   res.json({ ok: true });
 });
@@ -1696,24 +1652,37 @@ function loadSettings() {
 function saveSettings(s) { writeFileSync(settingsFile, JSON.stringify(s, null, 2)); }
 
 app.get("/api/admin/settings", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   res.json(loadSettings());
 });
 
 app.post("/api/admin/settings", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const current = loadSettings();
-  const next = { ...current, ...req.body };
+  const next = { ...current };
+  const body = req.body || {};
+  if (body.minOrder !== undefined) {
+    const minOrder = Number(body.minOrder);
+    if (!Number.isFinite(minOrder) || minOrder < 0 || minOrder > 10000) {
+      return res.status(400).json({ error: "Minimum order must be between 0 and 10000 pounds." });
+    }
+    next.minOrder = Math.round(minOrder * 100) / 100;
+  }
+  if (body.notice !== undefined) next.notice = String(body.notice).slice(0, 500);
   saveSettings(next);
   res.json({ ok: true });
 });
 
 app.post("/api/admin/sms-settings", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const { twilioSid, twilioToken, twilioFrom } = req.body || {};
   // Store in env-like file for now (do not commit secrets)
   const smsFile = path.join(DATA_DIR, "sms.json");
-  writeFileSync(smsFile, JSON.stringify({ twilioSid, twilioToken, twilioFrom }, null, 2));
+  writeFileSync(smsFile, JSON.stringify({
+    twilioSid: String(twilioSid || "").slice(0, 100),
+    twilioToken: String(twilioToken || "").slice(0, 200),
+    twilioFrom: String(twilioFrom || "").slice(0, 30)
+  }, null, 2), { mode: 0o600 });
   res.json({ ok: true });
 });
 
@@ -1738,13 +1707,13 @@ function isAdminPhone(phone) {
 }
 
 app.get("/api/admin/admins", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const rows = allAdminPhones().map(phone => ({ phone }));
   res.json(rows);
 });
 
 app.post("/api/admin/admins", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const phone = String(req.body?.phone || "").replace(/\D/g, "");
   if (phone.length < 8) return res.status(400).json({ error: "Invalid phone." });
   db.prepare("INSERT OR IGNORE INTO admin_phones (phone, created_at) VALUES (?, ?)").run(phone, new Date().toISOString());
@@ -1752,7 +1721,7 @@ app.post("/api/admin/admins", (req, res) => {
 });
 
 app.delete("/api/admin/admins/:phone", (req, res) => {
-  if (!adminAuth(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const phone = String(req.params.phone || "").replace(/\D/g, "");
   db.prepare("DELETE FROM admin_phones WHERE phone = ?").run(phone);
   res.json({ ok: true });
@@ -1771,8 +1740,6 @@ function hashPasskey(passkey) {
 function verifyPasskey(passkey, stored) {
   try {
     if (!stored) return false;
-    // Temporary plain-text fallback so admins can log in while hashes are re-seeded
-    if (stored === passkey) return true;
     const [salt, hash] = stored.split(":");
     if (!salt || !hash) return false;
     const test = scryptSync(passkey, salt, 32).toString("hex");
@@ -1789,14 +1756,35 @@ db.exec(`CREATE TABLE IF NOT EXISTS admin_passkeys (
   created_at TEXT NOT NULL
 );`);
 
-// Ensure the two known admin passkeys exist (hashed)
-const now = new Date().toISOString();
-const upsert = db.prepare("INSERT OR REPLACE INTO admin_passkeys (phone, passkey, created_at) VALUES (?, ?, ?)");
-upsert.run("447888142154", "main gold tiger vault key lock", now);
-upsert.run("447380964131", "second silver fox river gate", now);
-db.prepare("INSERT OR IGNORE INTO admin_phones (phone, created_at) VALUES (?, ?)").run("447888142154", now);
-db.prepare("INSERT OR IGNORE INTO admin_phones (phone, created_at) VALUES (?, ?)").run("447380964131", now);
-console.log("[ADMIN] Admin passkeys ready");
+// Admin passkeys come from the ADMIN_PASSKEYS environment variable only:
+//   ADMIN_PASSKEYS="447700900001:first long passphrase,447700900002:second passphrase"
+// They are stored hashed. Passkeys that were previously stored in plain text
+// (they were also committed to the repository) are deleted on startup, so
+// they no longer work.
+{
+  const removed = db.prepare("DELETE FROM admin_passkeys WHERE passkey NOT LIKE '%:%' OR length(passkey) < 90").run();
+  if (Number(removed.changes || 0) > 0) {
+    console.warn(`[ADMIN] Removed ${removed.changes} plain-text admin passkey(s). Set ADMIN_PASSKEYS to log in to /manage.`);
+  }
+  const seedAt = new Date().toISOString();
+  const upsertPasskey = db.prepare("INSERT OR REPLACE INTO admin_passkeys (phone, passkey, created_at) VALUES (?, ?, ?)");
+  const addAdminPhone = db.prepare("INSERT OR IGNORE INTO admin_phones (phone, created_at) VALUES (?, ?)");
+  let seeded = 0;
+  for (const entry of String(process.env.ADMIN_PASSKEYS || "").split(",")) {
+    const at = entry.indexOf(":");
+    if (at < 1) continue;
+    const phone = String(entry.slice(0, at)).replace(/\D/g, "");
+    const passkey = entry.slice(at + 1).trim();
+    if (!phone || passkey.length < 12) {
+      console.warn("[ADMIN] Ignoring an ADMIN_PASSKEYS entry: needs phone:passphrase with at least 12 characters.");
+      continue;
+    }
+    upsertPasskey.run(phone, hashPasskey(passkey), seedAt);
+    addAdminPhone.run(phone, seedAt);
+    seeded += 1;
+  }
+  console.log(seeded ? `[ADMIN] ${seeded} admin passkey(s) loaded from ADMIN_PASSKEYS` : "[ADMIN] ADMIN_PASSKEYS not set: passkey login to /manage is disabled");
+}
 
 function normalisePhone(input) {
   let p = String(input || "").replace(/\D/g, "");
@@ -1808,21 +1796,14 @@ function normalisePhone(input) {
 app.post("/api/admin/passkey-login", (req, res) => {
   const passkey = String(req.body?.passkey || "").trim();
   if (!passkey) return res.status(400).json({ error: "Enter your passkey." });
-  // Hardcoded fallback
-  const known = {
-    "main gold tiger vault key lock": "447888142154",
-    "second silver fox river gate": "447380964131"
-  };
-  if (known[passkey]) {
-    const token = randomUUID();
-    adminSessions.set(token, { phone: known[passkey], admin: true });
-    return res.json({ ok: true, token });
-  }
   const rows = db.prepare("SELECT phone, passkey FROM admin_passkeys").all();
   const match = rows.find(r => verifyPasskey(passkey, r.passkey));
-  if (!match) return res.status(400).json({ error: "Invalid passkey." });
+  if (!match) {
+    strike(req.ip || "unknown");
+    return res.status(400).json({ error: "Invalid passkey." });
+  }
   const token = randomUUID();
-  adminSessions.set(token, { phone: match.phone, admin: true });
+  adminSessions.set(token, { phone: match.phone, admin: true, createdAt: Date.now() });
   res.json({ ok: true, token });
 });
 
@@ -1836,7 +1817,7 @@ app.get("/pack", (_req, res) => {
 });
 
 app.get("/api/admin/orders", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const ready = [...orders.values()]
     .filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered")
     .sort((a, b) => {
@@ -1864,7 +1845,7 @@ app.get("/api/admin/orders", (req, res) => {
 
 
 app.post("/api/admin/credit", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const telegramId = String(req.body?.telegramId || "").trim();
   const pounds = Number(req.body?.pounds || 0);
   if (!telegramId || !Number.isFinite(pounds) || pounds === 0) {
@@ -1875,19 +1856,20 @@ app.post("/api/admin/credit", (req, res) => {
   res.json({ ok: true, balancePence: getCustomerCredit(telegramId) });
 });
 
-app.post("/api/admin/orders/:id/mark-paid", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin required." });
+app.post("/api/admin/orders/:id/mark-paid", async (req, res) => {
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin required." });
   const id = Number(req.params.id);
   const order = orders.get(id);
   if (!order) return res.status(404).json({ error: "Order not found." });
-  order.paymentStatus = "paid";
-  order.paidAt = new Date().toISOString();
-  saveOrder(order);
+  // Same path as an on-chain confirmation: deducts stock, credits the
+  // affiliate, sends the packing slip and tells the customer.
+  const result = await markOrderPaid(order);
+  if (!result.ok) return res.status(400).json({ error: result.error || "Could not mark the order paid." });
   res.json({ ok: true, orderId: id });
 });
 
 app.post("/api/admin/orders/:id/packed", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const order = orders.get(Number(req.params.id));
   if (!order) return res.status(404).json({ error: "Order not found." });
   order.fulfilmentStatus = "packed";
@@ -1897,23 +1879,31 @@ app.post("/api/admin/orders/:id/packed", (req, res) => {
 });
 
 app.post("/api/admin/orders/:id/tracking", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const order = orders.get(Number(req.params.id));
   if (!order) return res.status(404).json({ error: "Order not found." });
-  order.trackingNumber = String(req.body?.tracking || "").trim();
+  const tracking = String(req.body?.tracking || "").trim().slice(0, 60);
+  if (!tracking) return res.status(400).json({ error: "Enter a tracking number." });
+  order.trackingNumber = tracking;
   order.fulfilmentStatus = "shipped";
+  order.shippedAt = new Date().toISOString();
   saveOrder(order);
+  if (order.telegramId) {
+    safeSendMessage(order.telegramId, `📦 Your order has been dispatched\n\nOrder #${order.orderId}\n\nTracking:\n${tracking}`).catch(() => {});
+  }
   res.json({ ok: true });
 });
 
 app.get("/api/admin/promotions", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const promos = promotionsApi.loadPromotions().map(promo => ({
     id: promo.id,
     name: promo.name,
     active: Boolean(promo.active),
     type: promo.type,
-    rule: promo.type === "fixed_bundle"
+    rule: promo.type === "cheapest_half"
+      ? `Buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`
+      : promo.type === "fixed_bundle"
       ? `${promo.requiredQuantity} for £${(Number(promo.bundlePricePence || 0) / 100).toFixed(2)}`
       : promo.type === "fixed_amount"
         ? `£${(Number(promo.discountPence || 0) / 100).toFixed(2)} off`
@@ -1924,7 +1914,7 @@ app.get("/api/admin/promotions", (req, res) => {
 });
 
 app.get("/api/admin/affiliates", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const firstPaid = new Map();
   for (const order of orders.values()) {
     if (order.paymentStatus !== "paid") continue;
@@ -1953,7 +1943,7 @@ app.get("/api/admin/affiliates", (req, res) => {
 });
 
 app.get("/api/admin/all-orders", (req, res) => {
-  if (!siteAdmin(req)) return res.status(401).json({ error: "Admin login required." });
+  if (!anyAdmin(req)) return res.status(401).json({ error: "Admin login required." });
   const list = [...orders.values()]
     .sort((a, b) => new Date(b.paidAt || b.createdAt || 0) - new Date(a.paidAt || a.createdAt || 0))
     .slice(0, 80)
@@ -2115,9 +2105,11 @@ app.use((req, res, next) => {
   const isPage = req.method === "GET" && (req.path === "/" || req.path.endsWith(".html"));
   if (!acceptsHtml || !isPage) return next();
 
+  const publicDir = path.join(__dirname, "public");
   const filePath = req.path === "/"
-    ? path.join(__dirname, "public", "index.html")
-    : path.join(__dirname, "public", req.path);
+    ? path.join(publicDir, "index.html")
+    : path.resolve(publicDir, "." + path.posix.normalize("/" + req.path));
+  if (!filePath.startsWith(publicDir + path.sep)) return next();
 
   try {
     let html = readFileSync(filePath, "utf8");
@@ -2221,6 +2213,16 @@ function extractStrength(name, subtitle) {
 
 function getLondonDate(date = new Date()) {
   return new Date(date.toLocaleString("en-US", { timeZone: "Europe/London" }));
+}
+
+// "YYYY-MM-DD" for the London calendar day. Do not build this from
+// toLocaleString("en-GB"): new Date() misreads dd/mm/yyyy as mm/dd/yyyy.
+function londonDayKey(date = new Date()) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit"
+  }).formatToParts(date);
+  const get = type => parts.find(part => part.type === type)?.value;
+  return `${get("year")}-${get("month")}-${get("day")}`;
 }
 
 function getShippingDay(order) {
@@ -2500,12 +2502,12 @@ function getStorewidePromo() {
         STOREWIDE_PROMO_DEFAULTS.discountPercent
       )
     ) || STOREWIDE_PROMO_DEFAULTS.discountPercent,
-    active: String(
+    active: ["true", "1"].includes(String(
       getMetaValue(
         "storewidePromo:active",
         STOREWIDE_PROMO_DEFAULTS.active ? "true" : "false"
       )
-    ) === "true"
+    ))
   };
 }
 
@@ -2513,28 +2515,6 @@ function isStorewidePromoLive(promo = getStorewidePromo()) {
   return Boolean(
     promo &&
     promo.active
-  );
-}
-
-function storewideDiscountForSubtotal(subtotalPence, promo = getStorewidePromo()) {
-  if (!promo || !isStorewidePromoLive(promo)) return 0;
-
-  const discountPercent = Number(
-    promo.discountPercent || 0
-  );
-
-  if (!Number.isFinite(discountPercent) || discountPercent <= 0) {
-    return 0;
-  }
-
-  const discount = Math.round(
-    Number(subtotalPence) *
-    (discountPercent / 100)
-  );
-
-  return Math.min(
-    Number(subtotalPence),
-    Math.max(0, discount)
   );
 }
 
@@ -2781,8 +2761,11 @@ if (getMetaValue("storewidePromo:code") === null) {
 if (getMetaValue("storewidePromo:discountPercent") === null) {
   setMetaValue("storewidePromo:discountPercent", STOREWIDE_PROMO_DEFAULTS.discountPercent);
 }
-setMetaValue("storewidePromo:active", "1");
-setMetaValue("storewidePromo:discountPercent", "10");
+// The on/off state is only seeded when missing, so the admin toggle survives
+// restarts and redeploys.
+if (getMetaValue("storewidePromo:active") === null) {
+  setMetaValue("storewidePromo:active", STOREWIDE_PROMO_DEFAULTS.active ? "true" : "false");
+}
 
 /* =========================================================
    REFERRAL COMMISSION
@@ -2903,6 +2886,7 @@ function restoreStoreCreditForOrder(order) {
   if (String(order.storeCreditCode || "").startsWith("tg:")) {
     addCustomerCredit(String(order.storeCreditCode).slice(3), Number(order.storeCreditPence || 0));
     order.storeCreditRestored = true;
+    order.storeCreditRestoredAt = new Date().toISOString();
     saveOrder(order);
     return;
   }
@@ -2916,11 +2900,51 @@ function restoreStoreCreditForOrder(order) {
   record.balancePence =
     Number(record.balancePence || 0) +
     Number(order.storeCreditPence || 0);
+  // The code was marked used when the order was placed; it must work again
+  // now its credit is back, otherwise the credit is stranded.
+  record.used = false;
 
   saveReferralEarnings(code, record);
 
   order.storeCreditRestored = true;
   order.storeCreditRestoredAt = new Date().toISOString();
+}
+
+// If an order whose credit was handed back is later paid after all, the
+// credit has to be taken again, otherwise the customer gets the discount and
+// keeps the credit.
+function retakeStoreCreditForOrder(order) {
+  if (!order?.storeCreditRestored || Number(order.storeCreditPence || 0) <= 0) return;
+  const amount = Number(order.storeCreditPence || 0);
+  if (String(order.storeCreditCode || "").startsWith("tg:")) {
+    takeCustomerCredit(String(order.storeCreditCode).slice(3), amount);
+  } else {
+    const code = normaliseCode(order.storeCreditCode);
+    const record = referralEarnings.get(code);
+    if (record && record.cashOnly !== true) {
+      record.balancePence = Math.max(0, Number(record.balancePence || 0) - amount);
+      if (record.oneTime) record.used = true;
+      saveReferralEarnings(code, record);
+    }
+  }
+  order.storeCreditRestored = false;
+  order.storeCreditRetakenAt = new Date().toISOString();
+}
+
+function retakePersonalTenForOrder(order) {
+  if (order?.personalTenRestored && Number(order.personalTenPence || 0) > 0 && order.telegramId) {
+    setMetaValue("personal10:" + order.telegramId, "");
+    order.personalTenRestored = false;
+  }
+}
+
+function restorePersonalTenForOrder(order) {
+  const grant = order?.personalTenGrant;
+  if (!grant || order.personalTenRestored || !order.telegramId) return;
+  if (Number(grant.expiresAt || 0) > Date.now() && !getPersonalTen(order.telegramId)) {
+    setMetaValue("personal10:" + order.telegramId, JSON.stringify(grant));
+  }
+  order.personalTenRestored = true;
 }
 
 function reservationHasExpired(order) {
@@ -2945,6 +2969,7 @@ function expireOrderReservation(order) {
 
   restoreReservedStock(order);
   restoreStoreCreditForOrder(order);
+  restorePersonalTenForOrder(order);
 
   order.paymentStatus = "cancelled";
   order.fulfilmentStatus = "cancelled";
@@ -3046,7 +3071,9 @@ if (token) {
       new TelegramBot(
         token,
         {
-          polling: true
+          polling: true,
+          // Only for local testing against a stand-in Telegram server.
+          ...(process.env.TELEGRAM_API_BASE_URL ? { baseApiUrl: process.env.TELEGRAM_API_BASE_URL } : {})
         }
       );
 
@@ -3158,11 +3185,6 @@ async function recordStockChange(product, oldStock, newStock) {
 }
 
 const restockQueue = new Set();
-let restockTimer = null;
-
-function queueRestockNotice() {
-  // Manual only. The admin Send restock message button still works.
-}
 
 async function sendCustomerBroadcast(message) {
   const ids = new Set(
@@ -3173,6 +3195,8 @@ async function sendCustomerBroadcast(message) {
 }
 
 function promoOfferText(promo) {
+  if (promo.type === "cheapest_half") return `${promo.name}: buy ${Math.max(2, Number(promo.requiredQuantity || 2))}, cheapest half price`;
+  if (promo.type === "cheapest_free") return `${promo.name}: buy ${Math.max(2, Number(promo.requiredQuantity || 3))}, cheapest free`;
   if (promo.type === "fixed_bundle") return `${promo.name}: ${promo.requiredQuantity} for ${money(promo.bundlePricePence)}`;
   if (promo.type === "fixed_amount") return `${promo.name}: ${money(promo.discountPence)} off`;
   return `${promo.name}: ${promo.discountPercent}% off`;
@@ -3299,14 +3323,14 @@ const reservationCleanupTimer = setInterval(() => {
 reservationCleanupTimer.unref?.();
 
 async function resendShippingDayOrders() {
-  const now = new Date(new Date().toLocaleString("en-GB", { timeZone: "Europe/London" }));
+  const now = getLondonDate();
   const day = now.getDay();
   const hour = now.getHours();
   const shippingDays = [1, 3, 5]; // Mon, Wed, Fri
   const cutoffs = { 1: 10, 3: 10, 5: 10 };
   if (!shippingDays.includes(day) || hour !== cutoffs[day]) return;
 
-  const todayKey = now.toISOString().slice(0, 10);
+  const todayKey = londonDayKey();
   if (getMetaValue("shipping_resend_" + todayKey) === "done") return;
   setMetaValue("shipping_resend_" + todayKey, "done");
 
@@ -3318,7 +3342,9 @@ async function resendShippingDayOrders() {
     if (order.paymentStatus !== "paid") return false;
     if (order.fulfilmentStatus === "delivered") return false;
     const shipDay = getShippingDay(order);
-    return shipDay && startOfDay(shipDay).toISOString().slice(0, 10) === todayKey;
+    if (!shipDay) return false;
+    const key = `${shipDay.getFullYear()}-${String(shipDay.getMonth() + 1).padStart(2, "0")}-${String(shipDay.getDate()).padStart(2, "0")}`;
+    return key === todayKey;
   }).sort((a, b) => new Date(a.paidAt || a.createdAt || 0) - new Date(b.paidAt || b.createdAt || 0));
 
   if (!toResend.length) {
@@ -3363,7 +3389,7 @@ async function autoApprovePendingPayments() {
         order.quotedUsdt = expected;
         saveOrder(order);
       }
-      const check = await verifyUsdtPayment(order.transactionId, expected);
+      const check = await verifyUsdtPayment(order.transactionId, expected, order);
       order.autoCheck = { ok: Boolean(check.ok), reason: check.reason || "", received: check.received, expected: check.expected };
       saveOrder(order);
       if (check.ok) {
@@ -3414,9 +3440,9 @@ const deliveryReminderTimer = setInterval(() => {
 deliveryReminderTimer.unref?.();
 
 async function sendMorningSummary() {
-  const now = new Date(new Date().toLocaleString("en-GB", { timeZone: "Europe/London" }));
+  const now = getLondonDate();
   if (now.getHours() !== 6) return;
-  const today = now.toISOString().slice(0, 10);
+  const today = londonDayKey();
   if (getMetaValue("morning_summary_date") === today) return;
   setMetaValue("morning_summary_date", today);
   const toSend = [...orders.values()].filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered" && !order.trackingNumber).length;
@@ -3436,9 +3462,9 @@ const morningSummaryTimer = setInterval(() => {
 morningSummaryTimer.unref?.();
 
 async function sendWeeklyRegulars() {
-  const now = new Date(new Date().toLocaleString("en-GB", { timeZone: "Europe/London" }));
+  const now = getLondonDate();
   if (now.getDay() !== 1 || now.getHours() !== 9) return;
-  const week = now.toISOString().slice(0, 10);
+  const week = londonDayKey();
   if (getMetaValue("weekly_regulars_date") === week) return;
   setMetaValue("weekly_regulars_date", week);
   const since = Date.now() - 7 * 24 * 60 * 60 * 1000;
@@ -3456,14 +3482,12 @@ async function sendWeeklyRegulars() {
 }
 
 async function sendEveningStock() {
-  const now = new Date(new Date().toLocaleString("en-GB", { timeZone: "Europe/London" }));
+  const now = getLondonDate();
   if (now.getHours() !== 21) return;
-  const today = now.toISOString().slice(0, 10);
+  const today = londonDayKey();
   if (getMetaValue("evening_stock_date") === today) return;
   setMetaValue("evening_stock_date", today);
-  const start = new Date();
-  start.setHours(0, 0, 0, 0);
-  const sold = [...orders.values()].filter(order => order.paymentStatus === "paid" && new Date(order.paidAt || order.createdAt || 0) >= start);
+  const sold = [...orders.values()].filter(order => order.paymentStatus === "paid" && londonDayKey(new Date(order.paidAt || order.createdAt || 0)) === today);
   const soldLines = sold.slice(0, 20).map(order => `#${order.orderId} ${money(order.totalPence)}`).join("\n") || "None";
   const out = products.filter(product => product.purchasable !== false && Number(getLiveStock(product.id) || 0) <= 0).slice(0, 20);
   const outLines = out.map(product => `#${product.id} ${product.name}`).join("\n") || "None";
@@ -3488,6 +3512,10 @@ async function warnExpiringCredit() {
 async function nudgeOpenBaskets() {
   const now = Date.now();
   for (const [id, basket] of liveBaskets.entries()) {
+    if (now - new Date(basket?.updatedAt || 0).getTime() > 3 * 24 * 60 * 60 * 1000) {
+      liveBaskets.delete(id);
+      continue;
+    }
     if (!basket?.telegramId || basket.nudged) continue;
     if (now - new Date(basket.updatedAt || 0).getTime() < 2 * 60 * 60 * 1000) continue;
     basket.nudged = true;
@@ -3535,17 +3563,28 @@ function getReviewUrl(order) {
 
 
 
-const USDT_CONTRACT = "0xdac17f958d2ee523a2206206994597c13d831ec7";
+const USDT_CONTRACT = String(process.env.USDT_CONTRACT_ADDRESS || "0xdac17f958d2ee523a2206206994597c13d831ec7").toLowerCase();
+const MIN_CONFIRMATIONS = Math.max(0, Number(process.env.MIN_CONFIRMATIONS ?? 2) || 0);
+// How far (in USDT) the amount received may fall short of the quote and still
+// auto-confirm. Paying more than the quote is always accepted.
+const PAYMENT_TOLERANCE_USDT = (() => {
+  if (process.env.PAYMENT_TOLERANCE_USDT !== undefined) return Math.max(0, Number(process.env.PAYMENT_TOLERANCE_USDT) || 0);
+  if (process.env.PAYMENT_TOLERANCE_PENCE !== undefined) return Math.max(0, (Number(process.env.PAYMENT_TOLERANCE_PENCE) || 0) / 100 / 0.78);
+  return 1;
+})();
+// Allowance for clock differences between the server and the blockchain.
+const PAYMENT_CLOCK_SKEW_MS = 10 * 60 * 1000;
 
-async function verifyUsdtPayment(hash, expectedUsdt) {
+async function verifyUsdtPayment(hash, expectedUsdt, order = null) {
   if (!etherscanApiKey || !receivingAddress) {
     return { ok: false, reason: "Payment checker is not configured." };
   }
 
   const want = receivingAddress.toLowerCase();
+  const query = `module=account&action=tokentx&contractaddress=${USDT_CONTRACT}&address=${receivingAddress}&page=1&offset=200&sort=desc&apikey=${etherscanApiKey}`;
   const urls = [
-    `https://api.etherscan.io/api?module=account&action=tokentx&contractaddress=${USDT_CONTRACT}&address=${receivingAddress}&page=1&offset=100&sort=desc&apikey=${etherscanApiKey}`,
-    `https://api.etherscan.io/v2/api?chainid=1&module=account&action=tokentx&contractaddress=${USDT_CONTRACT}&address=${receivingAddress}&page=1&offset=100&sort=desc&apikey=${etherscanApiKey}`
+    `https://api.etherscan.io/v2/api?chainid=1&${query}`,
+    `https://api.etherscan.io/api?${query}`
   ];
 
   let transfers = [];
@@ -3564,9 +3603,30 @@ async function verifyUsdtPayment(hash, expectedUsdt) {
     }
   }
 
-  const match = transfers.find(tx => String(tx.hash || "").toLowerCase() === String(hash || "").toLowerCase());
+  const sameHash = transfers.filter(tx => String(tx.hash || "").toLowerCase() === String(hash || "").toLowerCase());
+  if (!sameHash.length) {
+    return { ok: false, reason: `Transaction not found in recent USDT transfers. ${lastError}`.trim() };
+  }
+
+  // The list also contains transfers sent FROM the shop wallet, so the
+  // recipient must be checked, as must the token contract.
+  const match = sameHash.find(tx =>
+    String(tx.to || "").toLowerCase() === want &&
+    String(tx.contractAddress || USDT_CONTRACT).toLowerCase() === USDT_CONTRACT
+  );
   if (!match) {
-    return { ok: false, reason: `Transaction not found in recent USDT transfers. ${lastError}` };
+    return { ok: false, reason: "That transaction did not send USDT to the shop's address." };
+  }
+
+  const confirmations = Number(match.confirmations || 0);
+  if (confirmations < MIN_CONFIRMATIONS) {
+    return { ok: false, pending: true, reason: `Waiting for confirmations (${confirmations}/${MIN_CONFIRMATIONS}).` };
+  }
+
+  const sentAt = Number(match.timeStamp || 0) * 1000;
+  const orderCreated = new Date(order?.createdAt || 0).getTime();
+  if (order && Number.isFinite(orderCreated) && orderCreated > 0 && sentAt && sentAt < orderCreated - PAYMENT_CLOCK_SKEW_MS) {
+    return { ok: false, reason: "That transfer was made before this order was placed." };
   }
 
   const received = Number(match.value) / 1e6;
@@ -3574,60 +3634,67 @@ async function verifyUsdtPayment(hash, expectedUsdt) {
   if (!Number.isFinite(expected) || expected <= 0) {
     return { ok: false, reason: "No expected USDT amount on this order.", received };
   }
-  if (received <= 0) {
+  if (!(received > 0)) {
     return { ok: false, reason: "No USDT amount on this transfer.", received, expected };
   }
-  const close = Math.abs(received - expected) <= 1;
+  const close = received >= expected - PAYMENT_TOLERANCE_USDT;
   return {
     ok: close,
     received,
     expected,
+    from: String(match.from || ""),
     reason: close ? "Matched" : `Received ${received.toFixed(2)} USDT, expected about ${expected}.`
   };
 }
 
 
-
+// Telegram Mini App initData is signed with the bot token. Signatures older
+// than INITDATA_MAX_AGE_HOURS (default 7 days) are rejected so a captured
+// initData string cannot be replayed forever.
+const INITDATA_MAX_AGE_MS = (Number(process.env.INITDATA_MAX_AGE_HOURS) || 24 * 7) * 60 * 60 * 1000;
 
 function verifiedTelegramUser(initData) {
-  if (!initData || !token) return null;
-  const params = new URLSearchParams(initData);
-  const hash = params.get("hash");
-  if (!hash) return null;
-  const pairs = [];
-  for (const [key, value] of params.entries()) {
-    if (key !== "hash") pairs.push(`${key}=${value}`);
-  }
-  pairs.sort();
-  const secret = createHmac("sha256", "WebAppData").update(token).digest();
-  const check = createHmac("sha256", secret).update(pairs.join("\n")).digest("hex");
-  if (check !== hash) return null;
+  if (!initData || !token || typeof initData !== "string") return null;
   try {
+    const params = new URLSearchParams(initData);
+    const hash = params.get("hash") || "";
+    if (!/^[a-f0-9]{64}$/i.test(hash)) return null;
+    const pairs = [];
+    for (const [key, value] of params.entries()) {
+      if (key !== "hash") pairs.push(`${key}=${value}`);
+    }
+    pairs.sort();
+    const secret = createHmac("sha256", "WebAppData").update(token).digest();
+    const check = createHmac("sha256", secret).update(pairs.join("\n")).digest();
+    if (!timingSafeEqual(check, Buffer.from(hash, "hex"))) return null;
+    const authDate = Number(params.get("auth_date") || 0) * 1000;
+    if (!authDate || Date.now() - authDate > INITDATA_MAX_AGE_MS) return null;
     const user = JSON.parse(params.get("user") || "{}");
-    return { id: String(user.id || ""), username: String(user.username || "") };
+    const id = String(user.id || "");
+    if (!id) return null;
+    return { id, username: String(user.username || "") };
   } catch {
     return null;
   }
 }
 
 function verifiedTelegramId(initData) {
-  if (!initData || !token) return null;
-  const params = new URLSearchParams(initData);
-  const hash = params.get("hash");
-  if (!hash) return null;
-  const pairs = [];
-  for (const [key, value] of params.entries()) {
-    if (key !== "hash") pairs.push(`${key}=${value}`);
-  }
-  pairs.sort();
-  const secret = createHmac("sha256", "WebAppData").update(token).digest();
-  const check = createHmac("sha256", secret).update(pairs.join("\n")).digest("hex");
-  if (check !== hash) return null;
-  try {
-    return String(JSON.parse(params.get("user") || "{}").id || "") || null;
-  } catch {
-    return null;
-  }
+  return verifiedTelegramUser(initData)?.id || null;
+}
+
+/**
+ * The buyer's identity, only from a source that cannot be forged: the signed
+ * Telegram initData, or a website session created by a code sent over
+ * Telegram. Plain telegramId / username fields in a request are claims and
+ * must never be used to spend credit or read personal data.
+ */
+function getBuyer(req) {
+  const initData = req.body?.initData || req.query?.initData || req.headers["x-telegram-init-data"] || "";
+  const fromTelegram = verifiedTelegramUser(String(initData || ""));
+  if (fromTelegram) return { id: fromTelegram.id, username: normaliseUsername(fromTelegram.username), source: "telegram" };
+  const session = siteSessions.get(String(req.headers["x-site-token"] || ""));
+  if (session?.telegramId) return { id: String(session.telegramId), username: normaliseUsername(session.handle), source: "site" };
+  return null;
 }
 
 function getPersonalTen(telegramId) {
@@ -3755,13 +3822,22 @@ async function submitTransactionHash(order, transactionId) {
     return { ok: false, error: "That does not look like an Ethereum hash. Paste the full 0x... hash or the Etherscan link. ERC-20 only, not TRC-20 or BEP-20." };
   }
 
-  const alreadyUsed = [...orders.values()].some(existing =>
+  const usedBy = [...orders.values()].find(existing =>
     existing.orderId !== order.orderId &&
     existing.transactionId?.toLowerCase() === hash.toLowerCase()
   );
 
-  if (alreadyUsed) {
-    return { ok: false, error: "That transaction has already been used." };
+  if (usedBy) {
+    // Transfers to the shop address are public, so someone could submit
+    // another customer's hash against their own order. Flag it for a human.
+    if (!usedBy.paymentDisputedBy?.includes(order.orderId)) {
+      usedBy.paymentDisputedBy = [...(usedBy.paymentDisputedBy || []), order.orderId];
+      saveOrder(usedBy);
+      notifyAdmins(
+        `⚠️ PAYMENT HASH CLAIMED TWICE\n\nHash:\n${hash}\n\nFirst used on order #${usedBy.orderId} (${usedBy.customerName || "?"}, ${usedBy.paymentStatus}).\nNow submitted for order #${order.orderId} (${order.customerName || "?"}).\n\nCheck who really paid before dispatching #${usedBy.orderId}.`
+      ).catch(() => {});
+    }
+    return { ok: false, error: "That transaction has already been used on another order. We have let the team know so they can check it." };
   }
 
   const expiredByTimer =
@@ -3797,7 +3873,7 @@ async function submitTransactionHash(order, transactionId) {
       order.quotedUsdt = expected;
       saveOrder(order);
     }
-    check = await verifyUsdtPayment(hash, expected);
+    check = await verifyUsdtPayment(hash, expected, order);
     order.autoCheck = { ok: Boolean(check.ok), reason: check.reason || "", received: check.received, expected: check.expected };
     saveOrder(order);
     if (check.ok) {
@@ -3818,55 +3894,16 @@ async function submitTransactionHash(order, transactionId) {
   return { ok: true, afterExpiry: expiredByTimer, autoPaid };
 }
 
-async function markOrderPaid(
-  order
-) {
-  if (
-    order.paymentStatus ===
-    "paid"
-  ) {
-    return {
-      ok: true,
-      alreadyPaid: true
-    };
+async function markOrderPaid(order) {
+  if (order.paymentStatus === "paid") {
+    return { ok: true, alreadyPaid: true };
   }
 
-  if (order.paymentStatus === "cancelled") {
-    if (!order.stockDeducted) {
-      const stockResult = deductStockForOrder(order);
-      if (!stockResult.ok) {
-        return {
-          ok: false,
-          error: `Stock is no longer available. ${stockResult.error || ""}`.trim()
-        };
-      }
-    }
-
-    order.paymentStatus = "paid";
-    order.fulfilmentStatus = "not_shipped";
-    order.paidAt = new Date().toISOString();
-    order.recoveredAfterExpiry = true;
-    saveOrder(order);
-
-    if (order.telegramId) {
-      await safeSendMessage(
-        order.telegramId,
-        `✅ Payment confirmed\n\nOrder #${order.orderId} is paid. We will message you when it is dispatched.`
-      );
-    }
-
-    for (const applied of order.appliedPromotions || []) {
-      const promo = promotionsApi.getPromotion(applied.id);
-      if (promo?.oneBuyer && !promo.usedByOrderId) {
-        promo.usedByOrderId = order.orderId;
-        promo.active = false;
-        promotionsApi.savePromotion(promo);
-      }
-    }
-
-    await creditReferralIfEligible(order);
-    return { ok: true, recovered: true };
-  }
+  // A payment can arrive after the order expired or was cancelled. It is
+  // still recorded, but stock and any store credit that were handed back must
+  // be taken again, and the order then goes through the normal paid flow
+  // (affiliate commission, packing slip, notifications).
+  const recovered = order.paymentStatus === "cancelled";
 
   if (order.stockReserved) {
     order.stockReserved = false;
@@ -3878,69 +3915,52 @@ async function markOrderPaid(
 
   if (!order.stockDeducted) {
     const stockResult = deductStockForOrder(order);
-    if (!stockResult.ok) return stockResult;
+    if (!stockResult.ok) {
+      return {
+        ok: false,
+        error: `Stock could not be updated. ${stockResult.error || ""}`.trim()
+      };
+    }
   }
+
+  retakeStoreCreditForOrder(order);
+  retakePersonalTenForOrder(order);
 
   order.paymentStatus = "paid";
-  order.paidAt =
-    new Date().toISOString();
-
+  order.fulfilmentStatus = "not_shipped";
+  order.paidAt = new Date().toISOString();
+  if (recovered) order.recoveredAfterExpiry = true;
   saveOrder(order);
 
-
-  if (order.telegramId) {
-    await safeSendMessage(
-      order.telegramId,
-      `✅ Payment confirmed\n\nOrder #${order.orderId} is paid. We will message you when it is dispatched.`
-    );
+  for (const applied of order.appliedPromotions || []) {
+    if (!applied?.id) continue;
+    const promo = promotionsApi.getPromotion(applied.id);
+    if (promo?.oneBuyer && !promo.usedByOrderId) {
+      promo.usedByOrderId = order.orderId;
+      promo.active = false;
+      promotionsApi.savePromotion(promo);
+    }
   }
 
-  if (
-    order.referralCommissionPence >
-      0 &&
-    !order.referralCredited
-  ) {
+  if (order.referralCommissionPence > 0 && !order.referralCredited) {
     creditReferralForOrder(order);
   }
 
-  await creditReferralIfEligible(order);
+  if (order.telegramIdVerified !== false) {
+    await creditReferralIfEligible(order);
+  }
 
-  const itemLines =
-    order.items
-      .map(
-        item =>
-          `${item.quantity} × ${item.name}`
-      )
-      .join("\n");
-
-  await notifyAdmins(`✅ Paid #${order.orderId}`);
+  await notifyAdmins(`✅ Paid #${order.orderId}${recovered ? " (paid after the order had expired or been cancelled)" : ""}`);
   await sendPackingSlip(order);
 
   if (order.telegramId) {
-    const reviewUrl =
-      getReviewUrl(order);
-
-    const options =
-      reviewUrl
-        ? {
-            reply_markup: {
-              inline_keyboard: [
-                [
-                  {
-                    text:
-                      "⭐ Leave a Review",
-                    url:
-                      reviewUrl
-                  }
-                ]
-              ]
-            }
-          }
-        : undefined;
+    const reviewUrl = getReviewUrl(order);
+    const options = reviewUrl
+      ? { reply_markup: { inline_keyboard: [[{ text: "⭐ Leave a Review", url: reviewUrl }]] } }
+      : undefined;
 
     await safeSendMessage(
       order.telegramId,
-
 `✅ Payment confirmed
 
 Order:
@@ -3949,17 +3969,14 @@ Order:
 Total:
 ${money(order.totalPence)}
 
-Your order is now being processed.
+Your order is now being processed. We will message you when it is dispatched.
 
 Thank you for your order. ⭐`,
-
       options
     );
   }
 
-  return {
-    ok: true
-  };
+  return { ok: true, recovered };
 }
 
 /* =========================================================
@@ -4120,6 +4137,39 @@ app.get(
    ========================================================= */
 
 
+// Turns account credit into a one-time code tied to that Telegram account.
+function issueStoreCreditCode(telegramId, amountPence) {
+  let code;
+  do {
+    code = "SC" + randomBytes(5).toString("hex").toUpperCase();
+  } while (referralEarnings.has(code));
+  takeCustomerCredit(telegramId, amountPence);
+  saveReferralEarnings(code, {
+    owner: "@" + telegramId,
+    balancePence: amountPence,
+    cashOnly: false,
+    oneTime: true,
+    createdAt: new Date().toISOString()
+  });
+  setMetaValue("creditcode:" + telegramId, code);
+  return code;
+}
+
+// The code goes in a message of its own, in monospace, so one tap copies it.
+async function sendStoreCreditCode(chatId, code, amountPence) {
+  await safeSendMessage(chatId, `✅ YOUR STORE CREDIT CODE\n\nWorth ${money(amountPence)}. It works once, only on your account, and replaces the 10% and any promotions on that order. Anything the order doesn't use goes back to your balance.\n\nTap the next message to copy it, then paste it into the shop.`);
+  return safeSendMessage(chatId, `<code>${code}</code>`, { parse_mode: "HTML" });
+}
+
+// A one-time store credit code is "owned" by the Telegram ID that redeemed it
+// (saved as "@<id>"); older records may hold a username instead.
+function creditCodeBelongsTo(record, buyer) {
+  if (!record || !buyer) return false;
+  const owner = String(record.owner || "").replace(/^@/, "");
+  if (!owner) return false;
+  return owner === buyer.id || (buyer.username && owner.toLowerCase() === buyer.username);
+}
+
 app.get("/api/store-credit-code/:code", (req, res) => {
   try {
     const code = normaliseCode(req.params.code);
@@ -4130,13 +4180,7 @@ app.get("/api/store-credit-code/:code", (req, res) => {
     }
     if (!record || !record.oneTime) return res.status(404).json({ error: "Code not found. Redeem a new one." });
     if (record.used) return res.status(400).json({ error: "This code has already been used." });
-    const ownerId = String(record.owner || "").replace(/^@/, "");
-    const reqId = String(req.query.telegramId || "");
-    const reqUser = String(req.query.username || "").replace(/^@/, "").toLowerCase();
-    const ownerUser = String(record.owner || "").replace(/^@/, "").toLowerCase();
-    const idMatch = reqId && ownerId && reqId === ownerId;
-    const userMatch = reqUser && ownerUser && reqUser === ownerUser;
-    if ((reqId || reqUser) && ownerId && !idMatch && !userMatch) return res.status(403).json({ error: "This code belongs to another account." });
+    if (!creditCodeBelongsTo(record, getBuyer(req))) return res.status(403).json({ error: "This code belongs to another account. Open the shop from the Telegram account that redeemed it." });
     return res.json({ code, balancePence: Number(record.balancePence || 0) });
   } catch { return res.status(400).json({ error: "Could not check code." }); }
 });
@@ -4159,16 +4203,15 @@ app.get(
       return res.status(404).json({ error: "Code not found. Redeem a new one from Store Credit." });
     }
 
-    const requester = normaliseUsername(req.query.username || "");
+    // Balances are private: only the code's owner (verified through Telegram) may see them.
+    const buyer = getBuyer(req);
     const owner = normaliseUsername(record.owner || "");
-    const ownerId = String(record.owner || "").replace(/^@/, "");
-    const reqId = String(req.query.telegramId || "");
     const listed = affiliateCodes.find(item => item.code === code);
     const listedOwner = normaliseUsername(listed?.owner || "");
     const ok = record.oneTime
-      ? (reqId && reqId === ownerId)
-      : (requester && (requester === owner || requester === listedOwner));
-    if (!ok && !record.oneTime) {
+      ? creditCodeBelongsTo(record, buyer)
+      : Boolean(buyer && ((buyer.username && (buyer.username === owner || buyer.username === listedOwner)) || (record.telegramId && String(record.telegramId) === buyer.id)));
+    if (!ok) {
       return res.status(403).json({ error: "This code is linked to a different account." });
     }
     return res.json({
@@ -4197,6 +4240,239 @@ app.get(
 );
 
 /* =========================================================
+   PRICING — one function used by both the basket quote and order creation,
+   so what the customer sees is exactly what they are charged.
+   ========================================================= */
+
+function getOrderStatusText(order) {
+  const payment = {
+    awaiting_payment: "⏳ Awaiting payment",
+    payment_submitted: "💳 Payment submitted",
+    paid: "✅ Paid",
+    cancelled: "❌ Cancelled"
+  }[order?.paymentStatus] || String(order?.paymentStatus || "Unknown");
+  const fulfilment = {
+    not_shipped: "",
+    packed: " · 📦 Packed",
+    shipped: " · 🚚 Shipped",
+    delivered: " · ✅ Delivered",
+    cancelled: ""
+  }[order?.fulfilmentStatus] ?? ` · ${order?.fulfilmentStatus}`;
+  return `${payment}${fulfilment}`;
+}
+
+function lookupReferralRecord(code) {
+  let record = referralEarnings.get(code);
+  if (!record) {
+    try {
+      const row = db.prepare("SELECT json FROM referral_earnings WHERE code = ?").get(code);
+      if (row) {
+        record = JSON.parse(row.json);
+        referralEarnings.set(code, record);
+      }
+    } catch {}
+  }
+  return record || null;
+}
+
+/**
+ * Prices a basket for a buyer. `buyer` comes from getBuyer(req) and is the
+ * only identity trusted for store credit and personal offers.
+ * Returns { error, status } or the full breakdown. Has no side effects.
+ */
+function priceBasket(body, buyer) {
+  const items = Array.isArray(body?.items) ? body.items : [];
+  if (!items.length) return { error: "Your basket is empty.", status: 400 };
+
+  const quantities = new Map();
+  for (const rawItem of items) {
+    const id = Number(rawItem?.id);
+    const quantity = Number(rawItem?.quantity);
+    if (!productsById.has(id) || !Number.isInteger(quantity) || quantity <= 0) {
+      return { error: "Invalid item in basket", status: 400 };
+    }
+    quantities.set(id, (quantities.get(id) || 0) + quantity);
+  }
+
+  const lineItems = [];
+  let subtotalPence = 0;
+  for (const [id, quantity] of quantities) {
+    const product = productsById.get(id);
+    const available = getAvailableStock(id);
+    if (available !== null && quantity > available) {
+      return { error: `Not enough stock for ${product.name}. Available: ${available}.`, status: 400 };
+    }
+    const pricePence = getEffectivePricePence(product, promotionsApi.getPriceOverride);
+    if (!Number.isInteger(pricePence) || pricePence < 0) {
+      return { error: `${product.name} has an invalid price.`, status: 400 };
+    }
+    const lineTotalPence = pricePence * quantity;
+    subtotalPence += lineTotalPence;
+    lineItems.push({ id, name: product.name, subtitle: product.subtitle || "", quantity, pricePence, lineTotalPence });
+  }
+
+  const settings = loadSettings();
+  const minPounds = Number(settings.minOrder ?? 50);
+  const minPence = Math.round((Number.isFinite(minPounds) ? minPounds : 50) * 100);
+
+  // ---- Affiliate code -------------------------------------------------
+  const submittedCode = body?.discountCode ? normaliseCode(body.discountCode) : "";
+  const affiliateRecord = submittedCode ? discountCodes.get(submittedCode) : null;
+  const validAffiliate = affiliateRecord && affiliateRecord.active !== false ? affiliateRecord : null;
+  if (submittedCode && !validAffiliate) {
+    return { error: "That affiliate code isn't valid.", status: 400 };
+  }
+  if (validAffiliate) {
+    const ownerHandle = normaliseUsername(validAffiliate.referralOwner);
+    const buyerHandle = buyer?.username || normaliseUsername(body?.telegramUsername);
+    const ownerId = String(validAffiliate.telegramId || "");
+    if ((ownerHandle && buyerHandle && ownerHandle === buyerHandle) || (ownerId && buyer?.id && ownerId === buyer.id)) {
+      return { error: "You cannot use your own affiliate code on an order.", status: 400 };
+    }
+  }
+
+  // ---- Promotions and multi-buy deals ---------------------------------
+  // A promotion stacks with an affiliate code unless it was set not to.
+  const promotions = promotionsApi.loadPromotions().filter(promo =>
+    promo.active && !(validAffiliate && promo.stackWithAffiliate === false)
+  );
+  const promotionResult = calculatePromotionDiscount(lineItems, promotions, buyer?.id);
+  let promotionDiscountPence = promotionResult.promotionDiscountPence;
+  const appliedPromotions = [...promotionResult.applied];
+  const afterPromotion = Math.max(0, subtotalPence - promotionDiscountPence);
+
+  let discountPence = 0;
+  let appliedDiscountCode = null;
+  let referralOwner = null;
+  let referralCommissionPence = 0;
+  if (validAffiliate) {
+    discountPence = calculateDiscount(afterPromotion, validAffiliate);
+    appliedDiscountCode = submittedCode;
+    if (validAffiliate.referralOwner && Number(validAffiliate.commissionPercent) > 0) {
+      referralOwner = validAffiliate.referralOwner;
+      referralCommissionPence = Math.round(afterPromotion * (Number(validAffiliate.commissionPercent) / 100));
+    }
+  }
+
+  // ---- Store-wide promo: half rate on promotion items, full rate on the
+  // rest, both on the price after promotions. Never combined with an
+  // affiliate code (the affiliate code wins).
+  let storewideDiscountPence = 0;
+  let appliedStorewideCode = null;
+  const storewide = getStorewidePromo();
+  if (!validAffiliate && isStorewidePromoLive(storewide)) {
+    const rate = Number(storewide.discountPercent || 0) / 100;
+    // Items in a promotion get 5%; everything else gets 10%.
+    const promoIds = new Set(appliedPromotions.flatMap(p => p.productIds || []).map(Number));
+    const promoTotal = lineItems.filter(i => promoIds.has(i.id)).reduce((sum, i) => sum + i.lineTotalPence, 0);
+    const promoAfter = Math.max(0, promoTotal - promotionResult.promotionDiscountPence);
+    const otherAfter = Math.max(0, subtotalPence - promoTotal);
+    storewideDiscountPence = Math.min(afterPromotion, Math.round(promoAfter * rate / 2 + otherAfter * rate));
+    appliedStorewideCode = storewide.code;
+  }
+
+  const spendPromo = getSpendThresholdPromo();
+  let spendThresholdDiscountPence = spendThresholdDiscountForSubtotal(subtotalPence, spendPromo);
+
+  const personalTenGrant = getPersonalTen(buyer?.id);
+  let personalTenPence = 0;
+  if (personalTenGrant) {
+    const remaining = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence);
+    personalTenPence = Math.round(remaining * 0.1);
+  }
+
+  // ---- Store credit: one-time codes only, and only the buyer's own -------
+  let storeCreditPence = 0;
+  let appliedCreditCode = null;
+  let creditCodeBalancePence = 0;
+  const storeCreditCode = body?.storeCreditCode ? normaliseCode(body.storeCreditCode) : "";
+
+  if (storeCreditCode) {
+    const credit = lookupReferralRecord(storeCreditCode);
+    if (!credit) return { error: "Store credit code not found. Redeem a new one.", status: 400 };
+    if (credit.used) return { error: "That store credit code has already been used.", status: 400 };
+    if (credit.cashOnly === true) return { error: "That code is an affiliate code, not store credit.", status: 400 };
+    if (!buyer) return { error: "Open the shop from Telegram to use store credit.", status: 400 };
+    const ownerOk = credit.oneTime
+      ? creditCodeBelongsTo(credit, buyer)
+      : Boolean(buyer.username && normaliseUsername(credit.owner) === buyer.username);
+    if (!ownerOk) return { error: "This store credit code belongs to another account.", status: 400 };
+
+    // Store credit is applied to the full price and overrides every other
+    // discount, including an affiliate code (so no commission either).
+    discountPence = 0;
+    appliedDiscountCode = null;
+    referralOwner = null;
+    referralCommissionPence = 0;
+    storewideDiscountPence = 0;
+    appliedStorewideCode = null;
+    promotionDiscountPence = 0;
+    spendThresholdDiscountPence = 0;
+    personalTenPence = 0;
+    creditCodeBalancePence = Number(credit.balancePence || 0);
+    storeCreditPence = Math.min(subtotalPence, creditCodeBalancePence);
+    if (storeCreditPence > 0) appliedCreditCode = storeCreditCode;
+  }
+  // Account balances are never applied automatically: the customer redeems a
+  // one-time code in the bot (💳 Store Credit → Redeem code) and enters it here.
+
+  const afterDiscounts = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - personalTenPence);
+  const belowMinimum = storeCreditPence <= 0 && afterDiscounts < minPence;
+  const productsAfterDiscount = Math.max(0, afterDiscounts - storeCreditPence);
+  const shippingPence = SHIPPING_PENCE;
+  const totalPence = productsAfterDiscount + shippingPence;
+  const totalSavingsPence = promotionDiscountPence + discountPence + storewideDiscountPence + spendThresholdDiscountPence + personalTenPence;
+
+  return {
+    lineItems,
+    subtotalPence,
+    promotionDiscountPence,
+    appliedPromotions: storeCreditCode ? [] : appliedPromotions,
+    discountPence,
+    appliedDiscountCode,
+    referralOwner,
+    referralCommissionPence,
+    storewideDiscountPence,
+    appliedStorewideCode,
+    spendThresholdDiscountPence,
+    spendThreshold: spendPromo.active ? { minPence: spendPromo.minPence, percent: spendPromo.percent, applied: spendThresholdDiscountPence > 0 } : null,
+    personalTenPence,
+    personalTenGrant: personalTenPence > 0 ? personalTenGrant : null,
+    storeCreditPence,
+    appliedCreditCode,
+    creditCodeBalancePence,
+    totalSavingsPence,
+    shippingPence,
+    totalPence,
+    minPence,
+    belowMinimum
+  };
+}
+
+function publicQuote(priced) {
+  return {
+    subtotalPence: priced.subtotalPence,
+    promotionDiscountPence: priced.promotionDiscountPence,
+    appliedPromotions: priced.appliedPromotions,
+    discountPence: priced.discountPence,
+    affiliateDiscountPence: priced.discountPence,
+    discountCode: priced.appliedDiscountCode,
+    storewideDiscountPence: priced.storewideDiscountPence,
+    storewideCode: priced.appliedStorewideCode,
+    spendThresholdDiscountPence: priced.spendThresholdDiscountPence,
+    spendThreshold: priced.spendThreshold,
+    personalTenPence: priced.personalTenPence,
+    storeCreditPence: priced.storeCreditPence,
+    totalSavingsPence: priced.totalSavingsPence,
+    shippingPence: priced.shippingPence,
+    totalBeforeShippingPence: priced.totalPence - priced.shippingPence,
+    totalPence: priced.totalPence,
+    minimumPence: priced.minPence,
+    belowMinimum: priced.belowMinimum
+  };
+}
+
+/* =========================================================
    CREATE ORDER
    ========================================================= */
 
@@ -4212,24 +4488,19 @@ app.post(
         return res.status(403).json({ error: "The shop is closed while we update stock. Please try again shortly." });
       }
 
-      // Account requirement disabled for now — bot and website stay linked
       const accountToken = String(req.headers["x-account-token"] || "");
       const session = customerSessions.get(accountToken);
       const customer = session ? db.prepare("SELECT id, name, phone, verified FROM customers WHERE id = ?").get(session.customerId) : null;
 
+      const body = req.body || {};
       const {
         customerName: _formName,
         telegramUsername,
-        telegramId,
         phone: _formPhone,
         address,
         items,
-        discountCode,
-        storewideCode,
-        storeCreditCode,
         referredByHandle
-      } =
-        req.body || {};
+      } = body;
 
       if (
         !_formName ||
@@ -4237,541 +4508,159 @@ app.post(
         !Array.isArray(items) ||
         items.length === 0
       ) {
-        return res
-          .status(400)
-          .json({
-            error:
-              "Missing order details"
-          });
+        return res.status(400).json({ error: "Missing order details" });
       }
 
-      const verified = verifiedTelegramUser(req.body?.initData);
-      if (verified?.username && telegramUsername) {
-        const v = String(verified.username).replace(/^@/, "").toLowerCase();
-        const t = String(telegramUsername).replace(/^@/, "").toLowerCase();
-        if (v && t && v !== t) return res.status(400).json({ error: "Telegram handle does not match your account." });
+      const buyer = getBuyer(req);
+      const typedHandle = normaliseUsername(telegramUsername);
+      if (buyer?.username && typedHandle && buyer.username !== typedHandle) {
+        return res.status(400).json({ error: "Telegram handle does not match your account." });
       }
-      const resolvedTelegram = String(telegramUsername || req.body?.telegramUsername || "").replace(/^@/, "").trim();
+      const resolvedTelegram = typedHandle || buyer?.username || "";
       if (!resolvedTelegram) {
         return res.status(400).json({ error: "Telegram username is required to place an order." });
       }
-      if (verified?.username && resolvedTelegram.toLowerCase() !== String(verified.username).toLowerCase()) {
-        return res.status(400).json({ error: "Telegram handle does not match your account." });
+
+      // Everything below up to saveOrder() is synchronous on purpose: no other
+      // request can run in between, so stock and store credit cannot be
+      // claimed twice by two orders placed at the same moment.
+      const priced = priceBasket(body, buyer);
+      if (priced.error) return res.status(priced.status || 400).json({ error: priced.error });
+      if (priced.belowMinimum) {
+        return res.status(400).json({ error: `Minimum order is ${money(priced.minPence)} after discounts.` });
       }
 
-      const lineItems = [];
-      let subtotalPence = 0;
-
-      for (const rawItem of items) {
-        const id =
-          Number(rawItem?.id);
-
-        const quantity =
-          Number(
-            rawItem?.quantity
-          );
-
-        const product =
-          productsById.get(id);
-
-        if (
-          !product ||
-          !Number.isInteger(quantity) ||
-          quantity <= 0
-        ) {
-          return res
-            .status(400)
-            .json({
-              error:
-                "Invalid item in basket"
-            });
-        }
-
-        const liveStock =
-          getLiveStock(id);
-
-        // Order limits disabled — stock is the only cap
-
-        if (
-          liveStock !== null &&
-          quantity > liveStock
-        ) {
-          return res
-            .status(400)
-            .json({
-              error:
-                `Not enough stock for ${product.name}. Available: ${liveStock}.`
-            });
-        }
-
-        const pricePence =
-          getEffectivePricePence(
-            product,
-            promotionsApi.getPriceOverride
-          );
-
-        if (
-          !Number.isInteger(
-            pricePence
-          ) ||
-          pricePence < 0
-        ) {
-          return res
-            .status(400)
-            .json({
-              error:
-                `${product.name} has an invalid price.`
-            });
-        }
-
-        const lineTotalPence =
-          pricePence *
-          quantity;
-
-        subtotalPence +=
-          lineTotalPence;
-
-        lineItems.push({
-          id:
-            Number(product.id),
-          name:
-            product.name,
-          subtitle: product.subtitle || "",
-          quantity,
-          pricePence,
-          lineTotalPence
-        });
-      }
-
-      const settings = loadSettings();
-      const minPence = Math.round(Number(settings.minOrder || 50) * 100);
-
-      let discountPence = 0;
-      let appliedDiscountCode =
-        null;
-      let referralOwner = null;
-      let referralCommissionPence =
-        0;
-
-      const submittedAffiliate =
-        discountCode
-          ? discountCodes.get(normaliseCode(discountCode))
-          : null;
-
-      const validAffiliate =
-        submittedAffiliate &&
-        submittedAffiliate.active !== false
-          ? submittedAffiliate
-          : null;
-
-      const promosForThisOrder =
-        promotionsApi.loadPromotions().filter(promo => {
-          if (!promo.active) return false;
-          if (validAffiliate && promo.stackWithAffiliate !== true) return false;
-          return true;
-        });
-
-      const promotionResult =
-        calculatePromotionDiscount(
-          lineItems,
-          promosForThisOrder,
-          telegramId
-        );
-
-      const pouchDeals = calculatePouchDeals(lineItems);
-      const injDeals = calculateInjectableDeals(lineItems);
-      let promotionDiscountPence =
-        promotionResult.promotionDiscountPence + pouchDeals.total + injDeals.total;
-
-      const appliedPromotions = [
-        ...promotionResult.applied,
-        ...(pouchDeals.multiBuyDiscount > 0 ? [{ name: "Pouch multi-buy", discountPence: pouchDeals.multiBuyDiscount }] : []),
-        ...(pouchDeals.stackDiscount > 0 ? [{ name: "Cutting stack 20%", discountPence: pouchDeals.stackDiscount }] : []),
-        ...(injDeals.multiBuyDiscount > 0 ? [{ name: "Injectable oral multi-buy", discountPence: injDeals.multiBuyDiscount }] : []),
-        ...(injDeals.stackDiscount > 0 ? [{ name: "Test + pre-workout 20%", discountPence: injDeals.stackDiscount }] : [])
-      ];
-
-      if (discountCode && storewideCode) {
-        return res.status(400).json({ error: "Remove the 10% store discount before using an affiliate code." });
-      }
-
-      if (discountCode) {
-        const code =
-          normaliseCode(
-            discountCode
-          );
-
-        const record =
-          discountCodes.get(code);
-
-        if (
-          record &&
-          record.active !== false
-        ) {
-          // Block people from using their own affiliate code
-          const customerHandle = String(telegramUsername || req.body?.telegramUsername || "").replace(/^@/, "").toLowerCase();
-          const ownerHandle = String(record.referralOwner || "").replace(/^@/, "").toLowerCase();
-          const customerId = String(telegramId || verifiedTelegramId(req.body?.initData) || "");
-          const ownerId = String(record.telegramId || "");
-          const sameHandle = customerHandle && ownerHandle && customerHandle === ownerHandle;
-          const sameId = customerId && ownerId && customerId === ownerId;
-          if (sameHandle || sameId) {
-            return res.status(400).json({
-              error: "You cannot use your own affiliate code on an order."
-            });
-          }
-
-          discountPence =
-            calculateDiscount(
-              Math.max(
-                0,
-                subtotalPence - promotionDiscountPence
-              ),
-              record
-            );
-
-          appliedDiscountCode =
-            code;
-
-          if (
-            record.referralOwner &&
-            Number(
-              record.commissionPercent
-            ) > 0
-          ) {
-            referralOwner =
-              record.referralOwner;
-
-            referralCommissionPence =
-              Math.round(
-                Math.max(
-                  0,
-                  subtotalPence - promotionDiscountPence
-                ) *
-                (
-                  Number(
-                    record.commissionPercent
-                  ) /
-                  100
-                )
-              );
-          }
-        }
-      }
-
-      let storewideDiscountPence = 0;
-      let appliedStorewideCode = null;
-
-      const promo = getStorewidePromo();
-      if (!validAffiliate && isStorewidePromoLive(promo)) {
-        const promoIds = new Set((promotionResult?.applied || []).flatMap(p => p.productIds || []));
-        const promoTotal = lineItems.filter(i => promoIds.has(Number(i.id))).reduce((s, i) => s + (i.pricePence || 0) * (i.quantity || 0), 0);
-        const promoAfter = Math.max(0, promoTotal - promotionDiscountPence);
-        const nonPromoTotal = subtotalPence - promoTotal;
-        storewideDiscountPence = Math.round(promoAfter * 0.05 + nonPromoTotal * 0.10);
-        appliedStorewideCode = promo.code;
-      } else if (storewideCode) {
-        const code = normaliseCode(storewideCode);
-        if (code === promo.code && isStorewidePromoLive(promo)) {
-          storewideDiscountPence = storewideDiscountForSubtotal(
-            Math.max(0, subtotalPence - promotionDiscountPence),
-            promo
-          );
-          appliedStorewideCode = promo.code;
-        }
-      }
-
-      const spendPromo = getSpendThresholdPromo();
-      const spendThresholdDiscountPence = spendThresholdDiscountForSubtotal(subtotalPence, spendPromo);
-
-      let personalTenPence = 0;
-      const personalTenId = verifiedTelegramId(req.body?.initData) || "";
-      const personalTen = getPersonalTen(personalTenId);
-      if (personalTen) {
-        const remaining = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence);
-        personalTenPence = Math.round(remaining * 0.1);
-        setMetaValue("personal10:" + personalTenId, "");
-      }
-
-      const totalSavingsPence =
-        promotionDiscountPence +
-        discountPence +
-        storewideDiscountPence +
-        spendThresholdDiscountPence +
-        personalTenPence;
-
-      let storeCreditPence = 0;
-      let appliedCreditCode = null;
-
-      const verifiedId = verifiedTelegramId(req.body?.initData);
-      const rawId = telegramId ? String(telegramId) : "";
-      // Only use raw ID if it matches the verified ID, or if we can confirm the username owns it
-      let creditOwner = verifiedId || "";
-      if (!creditOwner && rawId && telegramUsername) {
-        const handle = String(telegramUsername).replace(/^@/, "").toLowerCase();
-        const fromOrders = [...orders.values()].find(o => String(o.telegramId) === rawId && String(o.telegramUsername || "").replace(/^@/, "").toLowerCase() === handle);
-        if (fromOrders) creditOwner = rawId;
-      }
-      if (!creditOwner && telegramUsername) {
-        const handle = String(telegramUsername).replace(/^@/, "").toLowerCase();
-        const fromOrders = [...orders.values()].find(o => String(o.telegramUsername || "").replace(/^@/, "").toLowerCase() === handle);
-        if (fromOrders?.telegramId) creditOwner = String(fromOrders.telegramId);
-        if (!creditOwner) {
-          const fromHandles = findUserByHandle(handle);
-          if (fromHandles?.telegram_id) creditOwner = String(fromHandles.telegram_id);
-        }
-      }
-      if (!storeCreditCode && creditOwner) {
-        let personal = getCustomerCredit(creditOwner);
-        if (!personal && rawId && rawId !== creditOwner) personal = getCustomerCredit(rawId);
-        const claimed = Number(req.body?.personalCreditPence || 0);
-        if (claimed > 0 && personal > 0) personal = Math.min(claimed, personal);
-        const remaining = subtotalPence;
-        storeCreditPence = Math.min(remaining, personal);
-        if (storeCreditPence > 0) appliedCreditCode = `tg:${creditOwner}`;
-      }
-
-      if (storeCreditCode) {
-        const code =
-          normaliseCode(
-            storeCreditCode
-          );
-
-        let credit = referralEarnings.get(code);
-        if (!credit) {
-          try {
-            const row = db.prepare("SELECT json FROM referral_earnings WHERE code = ?").get(code);
-            if (row) { credit = JSON.parse(row.json); referralEarnings.set(code, credit); }
-          } catch {}
-        }
-        if (!credit) {
-          return res.status(400).json({ error: "Store credit code not found. Redeem a new one." });
-        }
-        if (credit?.used) {
-          return res.status(400).json({ error: "That store credit code has already been used." });
-        }
-        const ownerId = String(credit?.owner || "").replace(/^@/, "");
-        const buyerId = String(verifiedTelegramId(req.body?.initData) || telegramId || "");
-        const buyerUser = String(telegramUsername || "").replace(/^@/, "").toLowerCase();
-        const ownerUser = String(credit?.owner || "").replace(/^@/, "").toLowerCase();
-        const idOk = buyerId && ownerId && buyerId === ownerId;
-        const userOk = buyerUser && ownerUser && buyerUser === ownerUser;
-        if (credit?.oneTime && ownerId && (buyerId || buyerUser) && !idOk && !userOk) {
-          return res.status(400).json({ error: "This store credit code belongs to another account." });
-        }
-        const owner = normaliseUsername(credit?.owner || "");
-        const buyer = normaliseUsername(telegramUsername);
-
-        if (
-          credit &&
-          credit.cashOnly !== true &&
-          (ownerId === buyerId || (owner && buyer && owner === buyer))
-        ) {
-          // Credit applies to full price and does not stack with discounts
-          discountPence = 0;
-          storewideDiscountPence = 0;
-          promotionDiscountPence = 0;
-          spendThresholdDiscountPence = 0;
-          const remaining = subtotalPence;
-
-          storeCreditPence =
-            Math.min(
-              remaining,
-              Number(
-                credit.balancePence ||
-                0
-              )
-            );
-
-          if (
-            storeCreditPence > 0
-          ) {
-            appliedCreditCode =
-              code;
-          }
-        }
-      }
-
-      const afterAll = subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - storeCreditPence;
-      if (storeCreditPence <= 0 && afterAll < minPence) {
-        return res.status(400).json({ error: `Minimum order is £${settings.minOrder || 50} after discounts.` });
-      }
-      const productsAfterDiscount =
-        Math.max(
-          0,
-          subtotalPence -
-          promotionDiscountPence -
-          discountPence -
-          storewideDiscountPence -
-          spendThresholdDiscountPence -
-          personalTenPence -
-          storeCreditPence
-        );
-
-      const shippingPence =
-        SHIPPING_PENCE;
-
-      // Credit covers products and shipping; unused returns to account
-      let creditUsed = storeCreditPence;
-      const totalBeforeCredit = productsAfterDiscount + shippingPence + storeCreditPence;
-      if (storeCreditPence > 0) {
-        creditUsed = Math.min(storeCreditPence, totalBeforeCredit);
-        storeCreditPence = creditUsed;
-      }
-
-      const totalPence =
-        Math.max(0, totalBeforeCredit - creditUsed);
-
-      const usdtQuote =
-        await getUsdtQuote(
-          totalPence
-        );
-
-      const orderId =
-        nextOrderId;
-
-      saveNextOrderId(
-        nextOrderId + 1
-      );
+      const orderId = nextOrderId;
 
       const order = {
         orderId,
         customerId: customer?.id || null,
-        customerName: String(customer?.name || _formName || "").trim(),
-        phone: customer?.phone || _formPhone || "",
-        personalTenPence,
-        telegramUsername:
-          (() => {
-            const v = verifiedTelegramUser(req.body?.initData);
-            const raw = telegramUsername || v?.username || req.body?.telegramName || req.body?.telegramUsername || "";
-            const clean = String(raw).replace(/^@/, "").trim();
-            return clean ? "@" + clean : "";
-          })(),
-        telegramId:
-          (telegramId ? String(telegramId) : null) || verifiedTelegramUser(req.body?.initData)?.id || null,
-        telegramName:
-          String(req.body?.telegramName || "").trim() ||
-          null,
-        address:
-          String(
-            address
-          ).trim(),
-        items:
-          lineItems,
-        subtotalPence,
-        discountPence,
-        affiliateDiscountPence: discountPence,
-        promotionDiscountPence,
-        appliedPromotions,
-        storewideDiscountPence,
-        spendThresholdDiscountPence,
-        totalSavingsPence,
-        storeCreditPence,
-        shippingPence,
-        totalPence,
-        discountCode:
-          appliedDiscountCode,
-        storewideCode:
-          appliedStorewideCode,
-        storeCreditCode:
-          appliedCreditCode,
-        referralOwner,
-        referralCommissionPence,
-        referralCredited:
-          false,
-        stockDeducted:
-          false,
-        stockReserved:
-          false,
-        stockReservationReleased:
-          false,
-        reservationExpiresAt:
-          null,
-        paymentStatus:
-          "awaiting_payment",
-        fulfilmentStatus:
-          "not_shipped",
-        quotedUsdt:
-          usdtQuote,
-        transactionId:
-          null,
-        trackingNumber:
-          null,
+        customerName: String(customer?.name || _formName || "").trim().slice(0, 120),
+        phone: String(customer?.phone || _formPhone || "").trim().slice(0, 40),
+        personalTenPence: priced.personalTenPence,
+        personalTenGrant: priced.personalTenGrant,
+        telegramUsername: "@" + resolvedTelegram,
+        // Only a verified Telegram ID is trusted for credit, referrals and
+        // order lookups. An unverified ID is kept for messages only.
+        telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null),
+        telegramIdVerified: Boolean(buyer),
+        telegramName: String(body.telegramName || "").trim().slice(0, 120) || null,
+        address: String(address).trim().slice(0, 1000),
+        items: priced.lineItems,
+        subtotalPence: priced.subtotalPence,
+        discountPence: priced.discountPence,
+        affiliateDiscountPence: priced.discountPence,
+        promotionDiscountPence: priced.promotionDiscountPence,
+        appliedPromotions: priced.appliedPromotions,
+        storewideDiscountPence: priced.storewideDiscountPence,
+        spendThresholdDiscountPence: priced.spendThresholdDiscountPence,
+        totalSavingsPence: priced.totalSavingsPence,
+        storeCreditPence: priced.storeCreditPence,
+        shippingPence: priced.shippingPence,
+        totalPence: priced.totalPence,
+        discountCode: priced.appliedDiscountCode,
+        storewideCode: priced.appliedStorewideCode,
+        storeCreditCode: priced.appliedCreditCode,
+        referralOwner: priced.referralOwner,
+        referralCommissionPence: priced.referralCommissionPence,
+        referralCredited: false,
+        stockDeducted: false,
+        stockReserved: false,
+        stockReservationReleased: false,
+        reservationExpiresAt: null,
+        paymentStatus: "awaiting_payment",
+        fulfilmentStatus: "not_shipped",
+        quotedUsdt: null,
+        transactionId: null,
+        trackingNumber: null,
         adminNotes: [],
-        reviewToken:
-          randomUUID(),
-        createdAt:
-          new Date().toISOString()
+        reviewToken: randomUUID(),
+        createdAt: new Date().toISOString()
       };
 
-      const reservationResult =
-        reserveStockForOrder(order);
-
+      const reservationResult = reserveStockForOrder(order);
       if (!reservationResult.ok) {
-        return res
-          .status(409)
-          .json({
-            error:
-              reservationResult.error ||
-              "One or more products are no longer available."
-          });
+        return res.status(409).json({
+          error: reservationResult.error || "One or more products are no longer available."
+        });
       }
 
+      saveNextOrderId(nextOrderId + 1);
+
+      // Spend the personal 10% offer (given back if the order expires).
+      if (order.personalTenGrant && buyer?.id) {
+        setMetaValue("personal10:" + buyer.id, "");
+      }
+
+      // Take the store credit now (given back if the order expires).
+      const { storeCreditPence, appliedCreditCode } = priced;
       if (appliedCreditCode && storeCreditPence > 0) {
-        if (storeCreditCode) {
-          const used = referralEarnings.get(normaliseCode(storeCreditCode));
-          if (used) {
-            const unused = Math.max(0, Number(used.balancePence || 0) - storeCreditPence);
-            if (unused > 0 && order.telegramId) addCustomerCredit(order.telegramId, unused);
-            used.used = true; used.balancePence = 0; referralEarnings.set(normaliseCode(storeCreditCode), used);
-          }
-          if (order.telegramId) setMetaValue("creditcode:" + order.telegramId, "");
-        }
-        if (String(appliedCreditCode).startsWith("tg:")) {
-          takeCustomerCredit(String(appliedCreditCode).slice(3), storeCreditPence);
-        }
-        const credit = referralEarnings.get(appliedCreditCode);
-        if (credit && credit.cashOnly !== true) {
-          credit.balancePence = Math.max(
-            0,
-            Number(credit.balancePence || 0) - storeCreditPence
-          );
+        if (appliedCreditCode.startsWith("tg:")) {
+          takeCustomerCredit(appliedCreditCode.slice(3), storeCreditPence);
+        } else {
+          const credit = lookupReferralRecord(appliedCreditCode);
+          // A one-time code is used up in full; whatever this order does not
+          // need goes back to the owner's store credit balance.
+          const unused = Math.max(0, Number(credit.balancePence || 0) - storeCreditPence);
+          if (unused > 0 && buyer?.id) addCustomerCredit(buyer.id, unused);
+          order.storeCreditUnusedReturnedPence = unused;
+          if (credit.oneTime) credit.used = true;
+          credit.balancePence = credit.oneTime ? 0 : Math.max(0, Number(credit.balancePence || 0) - storeCreditPence);
           saveReferralEarnings(appliedCreditCode, credit);
+          setMetaValue("creditcode:" + buyer.id, "");
         }
       }
 
-      const referrerHandle = String(referredByHandle || "").replace(/^@/, "").trim().toLowerCase();
-      if (referrerHandle && order.telegramId && !hasPreviousPaidOrder(order.telegramId) && isNewCustomerForReferral(order.telegramId)) {
+      const referrerHandle = normaliseUsername(referredByHandle);
+      if (referrerHandle && buyer?.id && !hasPreviousPaidOrder(buyer.id) && isNewCustomerForReferral(buyer.id)) {
         const referrer = findUserByHandle(referrerHandle);
         const referrerId = referrer?.telegram_id || null;
-        if (!referrerId || String(referrerId) !== String(order.telegramId)) {
+        if (!referrerId || String(referrerId) !== String(buyer.id)) {
           db.prepare(`
             INSERT INTO referrals (referee_telegram_id, referrer_telegram_id, referrer_handle, created_at, credited)
             VALUES (?, ?, ?, ?, 0)
             ON CONFLICT(referee_telegram_id) DO UPDATE SET
               referrer_telegram_id = COALESCE(excluded.referrer_telegram_id, referrals.referrer_telegram_id),
               referrer_handle = excluded.referrer_handle
-          `).run(String(order.telegramId), referrerId, referrerHandle, new Date().toISOString());
+          `).run(String(buyer.id), referrerId, referrerHandle, new Date().toISOString());
           order.referredByHandle = referrerHandle;
           order.referralCreditDue = true;
           if (referrerId) {
-            safeSendMessage(referrerId, `🎁 Credit on the way\n\n@${String(order.telegramUsername || "").replace(/^@/, "") || "A new customer"} placed order #${order.orderId}.\n\n£10 store credit once this is confirmed.`).catch(() => {});
+            safeSendMessage(referrerId, `🎁 Credit on the way\n\n${order.telegramUsername || "A new customer"} placed order #${order.orderId}.\n\n£10 store credit once this is confirmed.`).catch(() => {});
           }
         }
       }
 
       saveOrder(order);
 
-      const itemLines =
-        lineItems
-          .map(
-            item =>
-              `${item.quantity} × ${item.name}`
-          )
-          .join("\n");
+      // Network calls happen only after the order is safely saved.
+      order.quotedUsdt = await getUsdtQuote(order.totalPence);
+      saveOrder(order);
 
-      await postOrderToGroup(order);
-      await notifyAdmins(
+      const {
+        subtotalPence,
+        discountPence,
+        promotionDiscountPence,
+        appliedPromotions,
+        storewideDiscountPence,
+        totalSavingsPence,
+        shippingPence,
+        totalPence,
+        referralOwner,
+        referralCommissionPence
+      } = order;
+      const appliedDiscountCode = order.discountCode;
+      const appliedStorewideCode = order.storewideCode;
+      const usdtQuote = order.quotedUsdt;
+      const itemLines = order.items.map(item => `${item.quantity} × ${item.name}`).join("\n");
+
+      // Notifications must never turn a saved order into an error for the customer.
+      try {
+        await postOrderToGroup(order);
+      } catch (err) {
+        console.error("ORDER GROUP POST ERROR:", err?.message || err);
+      }
+      notifyAdmins(
 
 `🧾 NEW ORDER
 
@@ -4842,7 +4731,7 @@ ${STOCK_RESERVATION_MINUTES} minutes
 
 Reservation expires:
 ${order.reservationExpiresAt}`
-      );
+      ).catch(err => console.error("NEW ORDER NOTIFY ERROR:", err?.message || err));
 
       return res.json({
         ok: true,
@@ -4906,14 +4795,18 @@ ${order.reservationExpiresAt}`
    ========================================================= */
 
 app.get("/api/my-orders", (req, res) => {
-  const telegramId = String(req.query.telegramId || "");
-  const username = String(req.query.username || "").replace(/^@/, "").toLowerCase();
-  if (!telegramId && !username) return res.json([]);
+  // Orders contain names, addresses and phone numbers, so only the signed-in
+  // Telegram user can see their own.
+  const buyer = getBuyer(req);
+  if (!buyer) return res.status(401).json({ error: "Open the shop from Telegram to see your orders." });
+  const telegramId = buyer.id;
+  const username = buyer.username;
   const mine = [...orders.values()]
     .filter(order => {
-      if (telegramId && String(order.telegramId) === telegramId) return true;
-      const a = String(order.telegramUsername || "").replace(/^@/, "").toLowerCase();
-      return Boolean(username && a && a === username);
+      if (String(order.telegramId || "") === telegramId) return order.telegramIdVerified !== false;
+      // Older orders saved without an ID can still match by the verified username.
+      const a = normaliseUsername(order.telegramUsername);
+      return Boolean(!order.telegramId && username && a && a === username);
     })
     .filter(order => order.paymentStatus !== "cancelled")
     .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0))
@@ -6629,10 +6522,7 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     }
   );
 
-  bot.onText(/^\/website(?:@\w+)?$/i, async msg => {
-    if (!webAppUrl) return safeSendMessage(msg.chat.id, "Website URL is not set.");
-    return safeSendMessage(msg.chat.id, `🌐 Website\n\n${webAppUrl.replace(/\/$/, "")}/shop`);
-  });
+  // The website is on hold, so the bot no longer links to it (/website removed).
 
   /* =======================================================
      /ADMIN
@@ -6718,12 +6608,15 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     const packingChat = getPackingChatId();
     if (!packingChat || String(msg.chat.id) !== String(packingChat)) return;
     const text = String(msg.text || "").trim();
-    const match = text.match(/^#?(\d+)\s+(.+)$/);
-    if (!match) return;
+    // "#1005 AB123456789GB" or "1005 AB123456789GB". The second part must look
+    // like a tracking number, so chat such as "1005 is ready" is ignored.
+    const match = text.match(/^#?(\d+)\s+([A-Z0-9][A-Z0-9-]{7,39})$/i);
+    if (!match || !/\d/.test(match[2])) return;
     const orderId = Number(match[1]);
-    const tracking = match[2].trim();
+    const tracking = match[2].trim().toUpperCase();
     const order = orders.get(orderId);
     if (!order) return safeSendMessage(msg.chat.id, "Order not found.");
+    if (order.paymentStatus !== "paid") return safeSendMessage(msg.chat.id, `#${orderId} is not paid yet, so no tracking was added.`);
     order.trackingNumber = tracking;
     order.fulfilmentStatus = "shipped";
     order.shippedAt = new Date().toISOString();
@@ -7072,6 +6965,7 @@ Open the shop, check what is on promotion, and see when stock has been added. If
 
       restoreReservedStock(order);
       restoreStoreCreditForOrder(order);
+      restorePersonalTenForOrder(order);
       order.paymentStatus = "cancelled";
       order.fulfilmentStatus = "cancelled";
       order.cancelledAt = new Date().toISOString();
@@ -8296,26 +8190,24 @@ The review has been removed.`,
       if (data === "redeem_credit") {
         const balance = getCustomerCredit(q.from?.id);
         if (balance <= 0) return safeSendMessage(chatId, "No store credit to redeem.", getMainMenuKeyboard(q.from?.id));
-        const code = "SC" + Math.random().toString(36).slice(2, 8).toUpperCase();
-        takeCustomerCredit(q.from.id, balance);
-        saveReferralEarnings(code, { owner: "@" + q.from.id, balancePence: balance, cashOnly: false, oneTime: true });
-        setMetaValue("creditcode:" + q.from.id, code);
-        await safeSendMessage(chatId, `✅ YOUR CODE\n\nWorth ${money(balance)}. Paste the next message into the shop.`);
-        return safeSendMessage(chatId, code);
+        const code = issueStoreCreditCode(String(q.from.id), balance);
+        return sendStoreCreditCode(chatId, code, balance);
       }
 
       if (data === "store_credit") {
         const balance = getCustomerCredit(q.from?.id);
         let lastCode = getMetaValue("creditcode:" + q.from?.id) || "";
+        const lastRecord = lastCode ? referralEarnings.get(lastCode) : null;
+        if (lastCode && (!lastRecord || lastRecord.used || !(Number(lastRecord.balancePence) > 0))) lastCode = "";
         if (!lastCode) {
           const mine = [...referralEarnings.entries()].find(([code, c]) => String(c.owner||"").replace(/^@/,"") === String(q.from?.id) && c.oneTime && !c.used && c.balancePence > 0);
           if (mine) { lastCode = mine[0]; setMetaValue("creditcode:" + q.from.id, lastCode); }
         }
-        const codeLine = lastCode ? "\n\nYour code: " + lastCode + "\n(tap and hold to copy)" : "";
+        const codeLine = lastCode ? `\n\nYour unused code (${money(referralEarnings.get(lastCode)?.balancePence)}): <code>${lastCode}</code>\nTap it to copy.` : "";
         return safeSendMessage(
           chatId,
-          `💳 STORE CREDIT\n\nYou have ${money(balance)}.${codeLine}\n\nTap Redeem to get a new one-time code.`,
-          { reply_markup: { inline_keyboard: [[{ text: "Redeem code", callback_data: "redeem_credit" }], [{ text: "⬅️ Menu", callback_data: "menu" }]] } }
+          `💳 STORE CREDIT\n\nYou have ${money(balance)}.${codeLine}\n\nTap Redeem to turn your balance into a one-time code.`,
+          { parse_mode: "HTML", reply_markup: { inline_keyboard: [[{ text: "Redeem code", callback_data: "redeem_credit" }], [{ text: "⬅️ Menu", callback_data: "menu" }]] } }
         );
       }
 
@@ -8411,6 +8303,34 @@ The review has been removed.`,
           reply_markup: { inline_keyboard: buttons }
         });
         } catch (e) { return safeSendMessage(chatId, "Could not load store credit: " + e.message); }
+      }
+
+      if (data.startsWith("admin_credit_remove:")) {
+        if (!isAdmin(q.from?.id)) return;
+        const code = normaliseCode(data.slice("admin_credit_remove:".length));
+        const record = referralEarnings.get(code);
+        if (!record || !record.oneTime || record.used) {
+          return safeSendMessage(chatId, `${code} is already used or removed.`, {
+            reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }]] }
+          });
+        }
+        // The code stops working; its value goes back to the owner's balance
+        // so they can redeem a fresh code.
+        const ownerId = String(record.owner || "").replace(/^@/, "");
+        const amount = Number(record.balancePence || 0);
+        const isTelegramId = /^\d+$/.test(ownerId);
+        if (amount > 0 && isTelegramId) addCustomerCredit(ownerId, amount);
+        record.used = true;
+        record.removedAt = new Date().toISOString();
+        record.removedBy = String(q.from?.id || "");
+        record.balancePence = 0;
+        saveReferralEarnings(code, record);
+        if (isTelegramId && getMetaValue("creditcode:" + ownerId) === code) setMetaValue("creditcode:" + ownerId, "");
+        return safeSendMessage(
+          chatId,
+          `🗑 ${code} removed.${amount > 0 && isTelegramId ? ` ${money(amount)} is back on the customer's balance.` : ""}`,
+          { reply_markup: { inline_keyboard: [[{ text: "👁 View all", callback_data: "admin_credit_view" }], [{ text: "⬅️ Store Credit", callback_data: "admin_credit_home" }]] } }
+        );
       }
 
       if (data === "admin_credit_home") {
@@ -8722,7 +8642,7 @@ The review has been removed.`,
         let approved = 0;
         const failed = [];
         for (const order of waiting) {
-          const check = await verifyUsdtPayment(order.transactionId, order.quotedUsdt || order.usdtQuote);
+          const check = await verifyUsdtPayment(order.transactionId, order.quotedUsdt || order.usdtQuote, order);
           order.autoCheck = { ok: Boolean(check.ok), reason: check.reason || "", received: check.received, expected: check.expected };
           saveOrder(order);
           if (!check.ok) {
@@ -8960,7 +8880,7 @@ Choose a period.`,
         pendingPromotionCreate.set(chatId, { stage: "describe" });
         return safeSendMessage(
           chatId,
-          `➕ CREATE PROMOTION\n\nType the deal in your own words, or send a name to build it step by step.\n\nExamples:\n10% off pouches\n2 for £60 on Dihexa\n15% off the second pouch, 20% off 3 or more\nspend £150 get 15% off\nbuy Test and Doomsday get 20% off`
+          `➕ CREATE PROMOTION\n\nType the deal in your own words, or send a name to build it step by step.\n\nExamples:\n10% off pouches\n2 for £60 on Dihexa\n15% off the second pouch, 20% off 3 or more\nspend £150 get 15% off\nbuy Test and Doomsday get 20% off\nhalf price on oils (buy 2, cheapest half price)`
         );
       }
 
@@ -8988,6 +8908,20 @@ Choose a period.`,
         const state = pendingPromotionCreate.get(chatId);
         if (!state || state.stage !== "type") return;
         state.type = data.replace("admin_promo_type_", "");
+        if (state.type === "cheapest_half") {
+          state.requiredQuantity = 2;
+          state.discountPercent = 50;
+          state.stage = "stack_deals";
+          pendingPromotionCreate.set(chatId, state);
+          return safeSendMessage(chatId, "Set: buy 2, the cheapest is half price (4 items = 2 half price).\n\nStack this with other deals on the same products?", {
+            reply_markup: {
+              inline_keyboard: [[
+                { text: "Yes, stack deals", callback_data: "admin_promo_stack_deals_yes" },
+                { text: "No, best deal only", callback_data: "admin_promo_stack_deals_no" }
+              ]]
+            }
+          });
+        }
         if (state.type === "multibuy") {
           state.requiredQuantity = 2;
           state.discountPercent = 15;
@@ -9050,32 +8984,6 @@ Choose a period.`,
         state.stage = "end";
         pendingPromotionCreate.set(chatId, state);
         return safeSendMessage(chatId, "When does this promotion end?\n\nSend a date like 2026-11-02, or tonight, or - for no end date.");
-        const draft = {
-          id: "new",
-          name: state.name,
-          type: state.type,
-          productIds: state.productIds,
-          requiredQuantity: state.requiredQuantity,
-          discountPercent: state.discountPercent,
-          discountPence: state.discountPence,
-          bundlePricePence: state.bundlePricePence,
-          stackWithAffiliate: state.stackWithAffiliate,
-          maxUnits: state.maxUnits,
-          oneBuyer: state.oneBuyer,
-          active: true
-        };
-        return safeSendMessage(
-          chatId,
-          `Save this promotion?\n\n${formatPromotion(draft, money)}`,
-          {
-            reply_markup: {
-              inline_keyboard: [[
-                { text: "✅ Save", callback_data: "admin_promo_save" },
-                { text: "Cancel", callback_data: "admin_promotions" }
-              ]]
-            }
-          }
-        );
       }
 
       if (data === "admin_promo_save") {
@@ -9335,6 +9243,7 @@ Stock Centre → All Stock`
         for (const order of holding) {
           restoreReservedStock(order);
           restoreStoreCreditForOrder(order);
+          restorePersonalTenForOrder(order);
           order.paymentStatus = "cancelled";
           order.fulfilmentStatus = "cancelled";
           order.cancelledAt = new Date().toISOString();
@@ -10065,6 +9974,7 @@ Tap below to leave your review.`,
 
         restoreReservedStock(order);
         restoreStoreCreditForOrder(order);
+        restorePersonalTenForOrder(order);
 
         order.paymentStatus = "cancelled";
         order.fulfilmentStatus = "cancelled";
@@ -10274,7 +10184,11 @@ Send your message below.`,
       if (data.startsWith("nowant_")) {
         const order = orders.get(Number(data.replace("nowant_", "")));
         if (!order || order.paymentStatus === "paid") return safeSendMessage(chatId, "That order can no longer be cancelled here.");
+        if (order.telegramId && String(q.from?.id) !== String(order.telegramId) && !isAdmin(q.from?.id)) return;
+        if (order.paymentStatus === "cancelled") return safeSendMessage(chatId, `Order #${order.orderId} is already cancelled.`);
         restoreReservedStock(order);
+        restoreStoreCreditForOrder(order);
+        restorePersonalTenForOrder(order);
         order.paymentStatus = "cancelled";
         order.fulfilmentStatus = "cancelled";
         order.cancellationReason = "Customer said they no longer want the order.";
@@ -10877,6 +10791,7 @@ Tap below to leave your review.`,
 
         restoreReservedStock(order);
         restoreStoreCreditForOrder(order);
+        restorePersonalTenForOrder(order);
 
         order.paymentStatus = "cancelled";
         order.fulfilmentStatus = "cancelled";
@@ -11102,7 +11017,11 @@ Send your message below.`
       if (data.startsWith("nowant_")) {
         const order = orders.get(Number(data.replace("nowant_", "")));
         if (!order || order.paymentStatus === "paid") return safeSendMessage(chatId, "That order can no longer be cancelled here.");
+        if (order.telegramId && String(q.from?.id) !== String(order.telegramId) && !isAdmin(q.from?.id)) return;
+        if (order.paymentStatus === "cancelled") return safeSendMessage(chatId, `Order #${order.orderId} is already cancelled.`);
         restoreReservedStock(order);
+        restoreStoreCreditForOrder(order);
+        restorePersonalTenForOrder(order);
         order.paymentStatus = "cancelled";
         order.fulfilmentStatus = "cancelled";
         order.cancellationReason = "Customer said they no longer want the order.";
@@ -11284,17 +11203,23 @@ Tap Open Shop to launch the Mini App.`,
           const trackingMatch = line.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/i);
           if (!trackingMatch) continue;
           const tracking = trackingMatch[1].toUpperCase();
-          const namePart = line.replace(trackingMatch[0], "").trim().toLowerCase();
-          if (namePart.length < 2) continue;
+          const namePart = line.replace(trackingMatch[0], "").replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim().toLowerCase();
+          const nameWords = namePart.split(/\s+/).filter(Boolean);
+          if (namePart.length < 2 || !nameWords.length) continue;
+          // Whole-word match on the customer name, only orders not yet sent.
           const matches = [...orders.values()]
-            .filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "delivered")
-            .filter(order => String(order.customerName || "").toLowerCase().includes(namePart))
-            .sort((a, b) => new Date(b.paidAt || b.createdAt || 0) - new Date(a.paidAt || a.createdAt || 0));
-          const order = matches[0];
-          if (!order) {
-            missed.push(line);
+            .filter(order => order.paymentStatus === "paid" && !order.trackingNumber && !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus))
+            .filter(order => {
+              const words = String(order.customerName || "").toLowerCase().split(/[^\p{L}\p{N}'-]+/u).filter(Boolean);
+              return nameWords.every(word => words.includes(word));
+            });
+          if (matches.length !== 1) {
+            missed.push(matches.length > 1
+              ? `${line} — matches ${matches.length} orders (${matches.map(o => "#" + o.orderId).join(", ")}). Use "#ORDER TRACKING" instead.`
+              : line);
             continue;
           }
+          const order = matches[0];
           order.trackingNumber = tracking;
           order.fulfilmentStatus = "shipped";
           order.shippedAt = new Date().toISOString();
@@ -11396,17 +11321,19 @@ function parseFreeTextDeal(text) {
   const lower = raw.toLowerCase();
   const name = raw.slice(0, 80);
   const idsFor = word => {
-    if (word === "all") return [...productsById.keys()];
-    if (word === "pouches") return [210, 211, 212, 213, 214, 431, 432, 434, 435, 436, 454, 455, 456, 457, 458, 459, 460, 461, 462, 471];
-    if (["orals", "oils", "pharma", "peps"].includes(word)) {
-      return [...productsById.values()]
-        .filter(product => String(product.category || "").toLowerCase() === word || (word === "pouches" && /pouch/i.test(`${product.name} ${product.subtitle || ""}`)))
-        .map(product => Number(product.id));
-    }
+    const w = String(word || "").trim().toLowerCase();
+    if (CATEGORY_WORDS.includes(w)) return productIdsForCategoryWord(w);
     return [...productsById.values()]
-      .filter(product => String(product.name || "").toLowerCase().includes(word))
+      .filter(product => String(product.name || "").toLowerCase().includes(w))
       .map(product => Number(product.id));
   };
+  const categoryIn = () => CATEGORY_WORDS.find(word => word !== "all" && new RegExp(`\\b${word}\\b`).test(lower)) || "all";
+
+  if (/half\s*price|bogo|buy\s*one\s*get\s*one|b1g1|2nd\s*half|second\s*half/.test(lower)) {
+    const target = lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim();
+    const word = target && !CATEGORY_WORDS.includes(target) && idsFor(target).length ? target : categoryIn();
+    return { kind: "cheapest_half", name, productIds: idsFor(word), requiredQuantity: 2, discountPercent: 50 };
+  }
 
   if (/spend\s*£?\s*(\d+)/i.test(lower) && /(\d+)\s*%/.test(lower)) {
     const min = Number(lower.match(/spend\s*£?\s*(\d+)/i)[1]);
@@ -11415,7 +11342,7 @@ function parseFreeTextDeal(text) {
   }
 
   if (/second|multi.?buy|3 or more|3\+|3rd/.test(lower)) {
-    const target = /pouch/.test(lower) ? "pouches" : (lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || "all");
+    const target = /pouch/.test(lower) ? "pouches" : (lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || categoryIn());
     return { kind: "multibuy", name, productIds: idsFor(target) };
   }
 
@@ -11446,7 +11373,9 @@ function parseFreeTextDeal(text) {
             return safeSendMessage(chatId, `Product IDs for ${state.name}.\n\nSend IDs, a category, or all.\n\nExamples:\n301, 302\npouches\noils\nall`);
           }
           if (deal.kind === "spend") {
-            setMetaValue("spend_threshold", JSON.stringify({ active: true, minPence: deal.minPence, percent: deal.percent }));
+            setMetaValue("spendThreshold:active", "true");
+            setMetaValue("spendThreshold:minPence", String(deal.minPence));
+            setMetaValue("spendThreshold:percent", String(deal.percent));
             pendingPromotionCreate.delete(chatId);
             return safeSendMessage(chatId, `✅ Spend deal set.\n\nSpend ${money(deal.minPence)} get ${deal.percent}% off.`);
           }
@@ -11454,7 +11383,7 @@ function parseFreeTextDeal(text) {
             name: deal.name,
             type: deal.kind === "bundle" ? "fixed_bundle" : deal.kind,
             productIds: deal.productIds || [],
-            requiredQuantity: deal.requiredQuantity || (deal.kind === "multibuy" ? 2 : 1),
+            requiredQuantity: deal.requiredQuantity || (deal.kind === "multibuy" || deal.kind === "cheapest_half" ? 2 : 1),
             discountPercent: deal.discountPercent || (deal.kind === "multibuy" ? 15 : 0),
             discountPence: 0,
             bundlePricePence: deal.bundlePricePence || 0,
@@ -11483,10 +11412,8 @@ function parseFreeTextDeal(text) {
           let productIds = [];
           if (raw === "all") {
             productIds = [...productsById.keys()];
-          } else if (["pouches", "orals", "oils", "pharma", "peps"].includes(raw)) {
-            productIds = [...productsById.values()]
-              .filter(product => String(product.category || "").toLowerCase() === raw || (raw === "pouches" && /pouch/i.test(`${product.name} ${product.subtitle || ""}`)))
-              .map(product => Number(product.id));
+          } else if (CATEGORY_WORDS.includes(raw)) {
+            productIds = productIdsForCategoryWord(raw);
           } else {
             productIds = parseProductIds(text);
           }
@@ -11509,6 +11436,7 @@ function parseFreeTextDeal(text) {
                 [{ text: "Multi-buy (2nd 15% / 3+ 20%)", callback_data: "admin_promo_type_multibuy" }],
                 [{ text: "Fixed amount off", callback_data: "admin_promo_type_fixed_amount" }],
                 [{ text: "Fixed bundle price", callback_data: "admin_promo_type_fixed_bundle" }],
+                [{ text: "Buy 2, cheapest half price", callback_data: "admin_promo_type_cheapest_half" }],
                 [{ text: "Buy 3 cheapest free", callback_data: "admin_promo_type_cheapest_free" }]
               ]
             }
@@ -11648,18 +11576,24 @@ function parseFreeTextDeal(text) {
           pendingPromotionEdit.set(chatId, state);
           return safeSendMessage(
             chatId,
-            `${formatPromotion(promo, money)}\n\nWhat should change?\n\nReply with one of:\nname\nproducts\npercent\nqty\nprice\nstack`
+            `${formatPromotion(promo, money)}\n\nWhat should change?\n\nReply with one of:\nname\nproducts\npercent\nqty\nprice\nstack\ntype`
           );
         }
 
         if (state.stage === "field") {
           const field = text.toLowerCase();
-          if (!["name", "products", "percent", "qty", "price", "stack"].includes(field)) {
-            return safeSendMessage(chatId, "Reply with name, products, percent, qty, price, or stack.");
+          if (!["name", "products", "percent", "qty", "price", "stack", "type"].includes(field)) {
+            return safeSendMessage(chatId, "Reply with name, products, percent, qty, price, stack, or type.");
           }
           state.stage = "value";
           state.field = field;
           pendingPromotionEdit.set(chatId, state);
+          if (field === "type") {
+            return safeSendMessage(chatId, "Send the new type:\n\nhalf — buy 2, cheapest half price\nfree — buy 3, cheapest free\nmultibuy — 2nd 15% / 3+ 20%\npercent — % off each item");
+          }
+          if (field === "products") {
+            return safeSendMessage(chatId, "Send product IDs, or a category: pouches, orals, oils, peps, pharma, all.");
+          }
           return safeSendMessage(chatId, `Send the new ${field}.`);
         }
 
@@ -11672,8 +11606,24 @@ function parseFreeTextDeal(text) {
 
           if (state.field === "name") promo.name = text.slice(0, 80);
 
+          if (state.field === "type") {
+            const word = text.trim().toLowerCase();
+            const types = { half: "cheapest_half", free: "cheapest_free", multibuy: "multibuy", percent: "percent" };
+            if (!types[word]) return safeSendMessage(chatId, "Reply half, free, multibuy or percent.");
+            promo.type = types[word];
+            if (promo.type === "cheapest_half") promo.requiredQuantity = Math.max(2, Number(promo.requiredQuantity || 2));
+            if (promo.type === "cheapest_free") promo.requiredQuantity = Math.max(2, Number(promo.requiredQuantity || 3));
+            if (promo.type === "multibuy") promo.requiredQuantity = 2;
+            if (promo.type === "percent" && !(Number(promo.discountPercent) > 0)) {
+              promotionsApi.savePromotion(promo);
+              pendingPromotionEdit.delete(chatId);
+              return safeSendMessage(chatId, `✅ #${promo.id} is now a percent promotion, but it has no percent yet. Edit it again and choose percent.`);
+            }
+          }
+
           if (state.field === "products") {
-            const productIds = parseProductIds(text);
+            const word = text.trim().toLowerCase();
+            const productIds = CATEGORY_WORDS.includes(word) ? productIdsForCategoryWord(word) : parseProductIds(text);
             const missing = productIds.filter(id => !productsById.has(id));
             if (!productIds.length || missing.length) {
               return safeSendMessage(

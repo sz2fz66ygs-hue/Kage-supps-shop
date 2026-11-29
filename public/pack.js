@@ -3,6 +3,8 @@ const message = document.querySelector("#message");
 const station = document.querySelector("#station");
 let orders = [];
 let index = 0;
+// Customer names and addresses are untrusted input: always escape them.
+const esc = v => String(v ?? "").replace(/[&<>"'`]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;", "`": "&#96;" })[c]);
 
 async function requestCode() {
   const res = await fetch("/api/site/request-code", {
@@ -51,11 +53,11 @@ function render() {
     return;
   }
   station.innerHTML = `<article class="slip">
-    <div class="eyebrow">#${order.orderId}</div>
-    <h2>${order.customerName || "No name"}</h2>
-    <p>${order.telegram || ""}</p>
-    <pre>${order.copyAddress}</pre>
-    <div class="items">${order.items.map((item, i) => `<label><input type="checkbox" data-item="${i}"><span>${item}</span></label>`).join("")}</div>
+    <div class="eyebrow">#${esc(order.orderId)}</div>
+    <h2>${esc(order.customerName || "No name")}</h2>
+    <p>${esc(order.telegram)}</p>
+    <pre>${esc(order.copyAddress)}</pre>
+    <div class="items">${order.items.map((item, i) => `<label><input type="checkbox" data-item="${i}"><span>${esc(item)}</span></label>`).join("")}</div>
     <div class="actions">
       <button class="gold-btn" id="copyAddress" type="button">Copy address</button>
       <button class="gold-btn" id="copyOrder" type="button">Copy order</button>
