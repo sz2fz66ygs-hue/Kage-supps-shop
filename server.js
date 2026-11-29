@@ -1,8 +1,8 @@
 import "dotenv/config";
-import { readFileSync, writeFileSync, mkdirSync, existsSync } from "fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, statSync } from "fs";
 import { fileURLToPath } from "url";
 import path from "path";
-import { randomUUID, createHmac, scryptSync, timingSafeEqual, randomBytes, randomInt } from "crypto";
+import { randomUUID, createHmac, createHash, scryptSync, timingSafeEqual, randomBytes, randomInt } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import express from "express";
 import TelegramBot from "node-telegram-bot-api";
@@ -2100,6 +2100,21 @@ app.get("/kage-spin.js", (_req, res) => {
 })();`);
 });
 
+const assetVersions = new Map();
+function assetVersion(file) {
+  try {
+    const full = path.join(__dirname, "public", file);
+    const stamp = statSync(full).mtimeMs;
+    const cached = assetVersions.get(file);
+    if (cached && cached.stamp === stamp) return cached.version;
+    const version = createHash("sha1").update(readFileSync(full)).digest("hex").slice(0, 10);
+    assetVersions.set(file, { stamp, version });
+    return version;
+  } catch {
+    return "0";
+  }
+}
+
 app.use((req, res, next) => {
   const acceptsHtml = String(req.headers.accept || "").includes("text/html");
   const isPage = req.method === "GET" && (req.path === "/" || req.path.endsWith(".html"));
@@ -2113,6 +2128,10 @@ app.use((req, res, next) => {
 
   try {
     let html = readFileSync(filePath, "utf8");
+    // Stamp script/stylesheet links with a hash of the file, so phones load
+    // the new version as soon as it changes instead of an old cached copy.
+    html = html.replace(/(src|href)="\/(app\.js|style\.css|web\.js|site\.css|shop\.css|admin\.js|pack\.js)(\?v=[^"]*)?"/g,
+      (_match, attr, file) => `${attr}="/${file}?v=${assetVersion(file)}"`);
     if (!html.includes("kage-spin.js")) {
       html = html.replace(
         "</body>",

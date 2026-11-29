@@ -3595,52 +3595,35 @@ async function loadMyOrders() {
 }
 loadMyOrders();
 
-document.addEventListener("click", async (e) => {
-  if (e.target?.id !== "applyCode") return;
-  const raw = document.getElementById("codeBox")?.value.trim().toUpperCase() || "";
-  const msg = document.getElementById("codeMessage");
-  if (msg) msg.textContent = "Checking…";
-  if (!raw) { if (msg) msg.textContent = "Enter a code."; return; }
-  // Try store credit first (SC prefix)
-  if (raw.startsWith("SC")) {
-    document.getElementById("storeCreditCode").value = raw;
-    applyStoreCredit();
-    return;
-  }
-  // Try affiliate
-  try {
-    const res = await fetch("/api/discount-codes/" + encodeURIComponent(raw));
-    if (res.ok) {
-      document.getElementById("discountCode").value = raw;
-      document.getElementById("applyDiscount")?.click();
-      if (msg) msg.textContent = "Affiliate code applied.";
-      return;
-    }
-  } catch {}
-  // Fall back to promo
-  document.getElementById("storewideCode").value = raw;
-  document.getElementById("applyStorewide")?.click();
-  if (msg) msg.textContent = "Promo code applied.";
-});
-
+// The single handler for the code box's Apply button (index.html calls it
+// via onclick). It always ends with a visible message under the box.
 window.applyCodeNow = async function() {
   const raw = (document.getElementById("codeBox")?.value || "").trim().toUpperCase();
   const msg = document.getElementById("codeMessage");
-  if (msg) msg.textContent = "Checking…";
-  if (!raw) { if (msg) msg.textContent = "Enter a code."; return; }
-  if (raw.startsWith("SC")) {
-    try {
-      const id = getTelegramIdentity();
-      const res = await fetch("/api/store-credit-code/" + encodeURIComponent(raw) + "?initData=" + encodeURIComponent(id.initData || ""));
-      const data = await res.json();
-      if (!res.ok) { if (msg) msg.textContent = data.error || "Code not found."; return; }
-      appliedStoreCredit = { code: data.code, balancePence: Number(data.balancePence) };
-      appliedCode = null;
-      appliedStorewideCode = null;
-      if (msg) msg.textContent = "Applied: " + money(data.balancePence) + " off.";
-      renderBasket();
-    } catch (e) { if (msg) msg.textContent = "Error: " + e.message; }
-    return;
+  const show = text => { if (msg) msg.textContent = text; };
+  const statusText = () => document.getElementById("status")?.textContent?.trim() || "";
+  show("Checking…");
+  if (!raw) return show("Enter a code.");
+  try {
+    if (raw.startsWith("SC")) {
+      const field = document.getElementById("storeCreditCode");
+      if (field) field.value = raw;
+      await applyStoreCredit();
+      if (!appliedStoreCredit || appliedStoreCredit.code !== raw) show(statusText() || "That store credit code didn't work. Open the shop from the bot and try again.");
+      return;
+    }
+    const res = await fetch("/api/discount-codes/" + encodeURIComponent(raw));
+    if (res.ok) {
+      const field = document.getElementById("discountCode");
+      if (field) field.value = raw;
+      await applyDiscountCode();
+      return show(appliedCode?.code === raw ? `${raw} applied.` : (statusText() || "That code isn't valid."));
+    }
+    const field = document.getElementById("storewideCode");
+    if (field) field.value = raw;
+    await applyStorewideCode();
+    show(appliedStorewideCode?.code === raw ? `${raw} applied.` : (statusText() || "That code isn't valid."));
+  } catch (err) {
+    show("Couldn't check that code: " + (err?.message || "try again") + ".");
   }
-  if (msg) msg.textContent = "Applied.";
 };
