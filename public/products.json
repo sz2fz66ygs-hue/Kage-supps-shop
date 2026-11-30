@@ -750,11 +750,11 @@
   {
     "id": 169,
     "name": "Imeglimin",
-    "subtitle": "500mg • 10 tablets per strip",
+    "subtitle": "1000mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
-    "stock": 20,
+    "stock": 40,
     "unit": "items",
     "purchasable": true
   },
