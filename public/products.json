@@ -666,7 +666,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 14,
+    "stock": 17,
     "unit": "items",
     "purchasable": true
   },
@@ -677,7 +677,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 10,
+    "stock": 50,
     "unit": "items",
     "purchasable": true
   },
@@ -710,7 +710,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 20,
+    "stock": 80,
     "unit": "items",
     "purchasable": true
   },
@@ -820,7 +820,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 300,
-    "stock": 4,
+    "stock": 15,
     "unit": "items",
     "purchasable": true
   },
@@ -831,7 +831,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 400,
-    "stock": 7,
+    "stock": 19,
     "unit": "items",
     "purchasable": true
   },
@@ -853,7 +853,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 500,
-    "stock": 40,
+    "stock": 60,
     "unit": "items",
     "purchasable": true
   },
@@ -886,7 +886,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 400,
-    "stock": 0,
+    "stock": 40,
     "unit": "items",
     "purchasable": false
   },
@@ -919,7 +919,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 500,
-    "stock": 20,
+    "stock": 40,
     "unit": "items",
     "purchasable": true
   },
@@ -1051,7 +1051,7 @@
     "category": "Pharma",
     "section": "Neurology & Wakefulness",
     "pricePence": 400,
-    "stock": 30,
+    "stock": 50,
     "unit": "items",
     "purchasable": true
   },
@@ -1458,7 +1458,7 @@
     "category": "Pharma",
     "section": "Other Pharma",
     "pricePence": 300,
-    "stock": 0,
+    "stock": 30,
     "unit": "items",
     "purchasable": false
   },
@@ -1535,7 +1535,7 @@
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
-    "stock": 10,
+    "stock": 30,
     "unit": "items",
     "purchasable": true
   },
@@ -1590,7 +1590,7 @@
     "category": "Peps",
     "section": "Supplies",
     "pricePence": 1200,
-    "stock": 8,
+    "stock": 10,
     "unit": "items",
     "purchasable": true
   },
