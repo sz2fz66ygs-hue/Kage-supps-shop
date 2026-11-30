@@ -666,7 +666,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 14,
+    "stock": 17,
     "unit": "items",
     "purchasable": true
   },
@@ -677,7 +677,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 10,
+    "stock": 50,
     "unit": "items",
     "purchasable": true
   },
@@ -689,6 +689,17 @@
     "section": "Cardiovascular",
     "pricePence": 500,
     "stock": 10,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
+    "id": 249,
+    "name": "Eplerenone",
+    "subtitle": "50mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Cardiovascular",
+    "pricePence": 600,
+    "stock": 12,
     "unit": "items",
     "purchasable": true
   },
@@ -710,7 +721,7 @@
     "category": "Pharma",
     "section": "Cardiovascular",
     "pricePence": 500,
-    "stock": 20,
+    "stock": 80,
     "unit": "items",
     "purchasable": true
   },
@@ -750,7 +761,7 @@
   {
     "id": 169,
     "name": "Imeglimin",
-    "subtitle": "500mg • 10 tablets per strip",
+    "subtitle": "1000mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
@@ -820,7 +831,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 300,
-    "stock": 4,
+    "stock": 15,
     "unit": "items",
     "purchasable": true
   },
@@ -831,7 +842,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 400,
-    "stock": 7,
+    "stock": 19,
     "unit": "items",
     "purchasable": true
   },
@@ -853,7 +864,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 500,
-    "stock": 40,
+    "stock": 60,
     "unit": "items",
     "purchasable": true
   },
@@ -886,9 +897,9 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 400,
-    "stock": 0,
+    "stock": 40,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 182,
@@ -919,7 +930,7 @@
     "category": "Pharma",
     "section": "Hormones & Related",
     "pricePence": 500,
-    "stock": 20,
+    "stock": 40,
     "unit": "items",
     "purchasable": true
   },
@@ -1051,7 +1062,7 @@
     "category": "Pharma",
     "section": "Neurology & Wakefulness",
     "pricePence": 400,
-    "stock": 30,
+    "stock": 50,
     "unit": "items",
     "purchasable": true
   },
@@ -1230,6 +1241,17 @@
     "stock": 0,
     "unit": "items",
     "purchasable": false
+  },
+  {
+    "id": 247,
+    "name": "Oral Minoxidil",
+    "subtitle": "2.5mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Hair & Skin",
+    "pricePence": 600,
+    "stock": 30,
+    "unit": "items",
+    "purchasable": true
   },
   {
     "id": 213,
@@ -1458,9 +1480,9 @@
     "category": "Pharma",
     "section": "Other Pharma",
     "pricePence": 300,
-    "stock": 0,
+    "stock": 30,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 234,
@@ -1535,7 +1557,7 @@
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
-    "stock": 10,
+    "stock": 30,
     "unit": "items",
     "purchasable": true
   },
@@ -1558,6 +1580,17 @@
     "section": "Neurology & Wakefulness",
     "pricePence": 300,
     "stock": 10,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
+    "id": 248,
+    "name": "Memantine",
+    "subtitle": "10mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Neurology & Wakefulness",
+    "pricePence": 600,
+    "stock": 20,
     "unit": "items",
     "purchasable": true
   },
@@ -1590,7 +1623,7 @@
     "category": "Peps",
     "section": "Supplies",
     "pricePence": 1200,
-    "stock": 8,
+    "stock": 10,
     "unit": "items",
     "purchasable": true
   },
