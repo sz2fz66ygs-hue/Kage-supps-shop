@@ -55,8 +55,9 @@ Live stock is kept in the database and is **not** reset when the server
 restarts. Edits made through the admin tools are saved to
 `<DATA_DIR>/products.json`. To restock or change a product from the repo, edit
 its entry in `public/products.json` and redeploy: an entry that changed since
-the last deploy is applied, and if its `stock` number changed that becomes the
-live stock. Entries you did not touch keep their live stock.
+the last deploy is applied. If its `stock` number changed, the difference is
+added to the live stock (e.g. 20 → 40 adds 20), so anything sold since is
+kept. Entries you did not touch keep their live stock.
 
 There's no separate display-only list; anything added here automatically gets
 add/remove-to-basket controls.

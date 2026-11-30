@@ -640,6 +640,21 @@ function shopCard(p) {
    PRODUCTS
    ========================================================= */
 
+// How well a product matches the search, lower is better:
+// 0 name starts with what was typed ("im" → Imeglimin)
+// 1 a word in the name starts with it ("min" → Oral Minoxidil)
+// 2 the name contains it ("im" → Ezetimibe)
+// 3 only the strength, section or category matches
+function searchRank(product, query) {
+  const q = String(query || "").trim().toLowerCase();
+  if (!q) return 0;
+  const name = String(product.name || "").toLowerCase();
+  if (name.startsWith(q)) return 0;
+  if (name.split(/[^a-z0-9]+/).some(word => word.startsWith(q))) return 1;
+  if (name.includes(q)) return 2;
+  return 3;
+}
+
 function productMatchesSearch(product) {
   const query = String(document.getElementById("shopSearch")?.value || "").trim().toLowerCase();
   if (!query) return true;
@@ -757,9 +772,16 @@ function renderProducts() {
 
   const query = String(document.getElementById("shopSearch")?.value || "").trim();
   if (query) {
-    container.innerHTML = visibleProducts.length
-      ? `<div class="section-title">Results for “${query}”</div>${visibleProducts.map(shopCard).join("")}`
-      : `<div class="catalogue-error">No products match “${query}”.</div>`;
+    // Best matches first, then in-stock before out of stock, then A–Z.
+    const ranked = visibleProducts.slice().sort((x, y) =>
+      searchRank(x, query) - searchRank(y, query) ||
+      (Number(y.stock) > 0) - (Number(x.stock) > 0) ||
+      String(x.name).localeCompare(String(y.name)) ||
+      String(x.subtitle || "").localeCompare(String(y.subtitle || ""), undefined, { numeric: true })
+    );
+    container.innerHTML = ranked.length
+      ? `<div class="section-title">Results for “${escapeHtml(query)}”</div>${ranked.map(shopCard).join("")}`
+      : `<div class="catalogue-error">No products match “${escapeHtml(query)}”.</div>`;
     return;
   }
 
