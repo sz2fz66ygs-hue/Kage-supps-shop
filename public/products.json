@@ -761,10 +761,21 @@
   {
     "id": 169,
     "name": "Imeglimin",
-    "subtitle": "1000mg • 10 tablets per strip",
+    "subtitle": "500mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
+    "stock": 20,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
+    "id": 250,
+    "name": "Imeglimin",
+    "subtitle": "1000mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Metabolic",
+    "pricePence": 600,
     "stock": 20,
     "unit": "items",
     "purchasable": true

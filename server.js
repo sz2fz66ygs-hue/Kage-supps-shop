@@ -854,7 +854,8 @@ function saveProductsFile() {
  * - Admin edits are kept in DATA_DIR/products.json.
  * - Editing an entry in public/products.json and redeploying still works:
  *   an entry that changed since the last boot replaces the saved one, and if
- *   its stock number changed that becomes the new live stock.
+ *   its stock number changed, the DIFFERENCE is added to live stock
+ *   (20 → 40 adds 20), so units sold since then are not wiped out.
  */
 function loadCatalogue() {
   const bundled = JSON.parse(readFileSync(BUNDLED_PRODUCTS, "utf8"));
@@ -893,9 +894,12 @@ function loadCatalogue() {
     try { previousStock = lastSeen ? Number(JSON.parse(lastSeen).stock) : null; } catch {}
     if (!hasRow) {
       insertInventoryStmt.run(id, cleanStock);
-    } else if (!firstRun && lastSeen && previousStock !== stock) {
-      setInventoryStmt.run(id, cleanStock);
-      console.log(`Catalogue: stock for #${id} set to ${cleanStock} from public/products.json`);
+    } else if (!firstRun && lastSeen && Number.isFinite(previousStock) && previousStock !== stock) {
+      const delta = cleanStock - Math.max(0, Math.floor(previousStock));
+      const liveNow = Number(getInventoryStmt.get(id)?.stock || 0);
+      const updated = Math.max(0, liveNow + delta);
+      setInventoryStmt.run(id, updated);
+      console.log(`Catalogue: #${id} stock ${liveNow} ${delta >= 0 ? "+" : "-"} ${Math.abs(delta)} = ${updated} (public/products.json changed ${previousStock} → ${cleanStock})`);
     }
     setMetaValue(seenKey(id), snapshot);
   }
