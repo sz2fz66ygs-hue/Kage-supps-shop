@@ -693,6 +693,17 @@
     "purchasable": true
   },
   {
+    "id": 249,
+    "name": "Eplerenone",
+    "subtitle": "50mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Cardiovascular",
+    "pricePence": 600,
+    "stock": 12,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
     "id": 164,
     "name": "Valsartan",
     "subtitle": "40mg • 10 tablets per strip",
@@ -1232,6 +1243,17 @@
     "purchasable": false
   },
   {
+    "id": 247,
+    "name": "Oral Minoxidil",
+    "subtitle": "2.5mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Hair & Skin",
+    "pricePence": 600,
+    "stock": 30,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
     "id": 213,
     "name": "Doxycycline",
     "subtitle": "100mg • 10 tablets per strip",
@@ -1558,6 +1580,17 @@
     "section": "Neurology & Wakefulness",
     "pricePence": 300,
     "stock": 10,
+    "unit": "items",
+    "purchasable": true
+  },
+  {
+    "id": 248,
+    "name": "Memantine",
+    "subtitle": "10mg • 10 tablets per strip",
+    "category": "Pharma",
+    "section": "Neurology & Wakefulness",
+    "pricePence": 600,
+    "stock": 20,
     "unit": "items",
     "purchasable": true
   },
