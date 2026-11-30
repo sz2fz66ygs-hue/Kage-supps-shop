@@ -765,7 +765,7 @@
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 500,
-    "stock": 40,
+    "stock": 20,
     "unit": "items",
     "purchasable": true
   },
@@ -899,7 +899,7 @@
     "pricePence": 400,
     "stock": 40,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 182,
@@ -1482,7 +1482,7 @@
     "pricePence": 300,
     "stock": 30,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 234,
