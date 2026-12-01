@@ -11496,6 +11496,31 @@ Tap Open Shop to launch the Mini App.`,
           const trackingMatch = line.match(/\b([A-Z]{2}\d{9}[A-Z]{2})\b/i);
           if (!trackingMatch) continue;
           const tracking = trackingMatch[1].toUpperCase();
+          // "#1005 TRACKING" names an order directly. In the packing chat the
+          // packing-chat handler already deals with it; elsewhere (e.g. the
+          // admin's own chat) it is applied to that order here.
+          const byOrderId = line.replace(trackingMatch[0], "").trim().match(/^#?(\d+)$/);
+          if (byOrderId) {
+            if (String(chatId) === String(getPackingChatId())) continue;
+            const order = orders.get(Number(byOrderId[1]));
+            if (!order || order.paymentStatus !== "paid") {
+              missed.push(`${line} — no paid order #${byOrderId[1]}`);
+              continue;
+            }
+            order.trackingNumber = tracking;
+            order.fulfilmentStatus = "shipped";
+            order.shippedAt = new Date().toISOString();
+            saveOrder(order);
+            if (order.telegramId) {
+              await safeSendMessage(
+                order.telegramId,
+                `📦 Your order has been dispatched\n\nOrder:\n#${order.orderId}\n\nTracking:\n${tracking}\n\nThis is for next-day delivery (Royal Mail dependent).\n\nTap below when it arrives.`,
+                { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]] } }
+              );
+            }
+            done.push(`#${order.orderId} · ${shippingName(order)} · ${tracking}`);
+            continue;
+          }
           const namePart = line.replace(trackingMatch[0], "").replace(/[^\p{L}\p{N}\s'-]/gu, " ").trim().toLowerCase();
           const nameWords = namePart.split(/\s+/).filter(Boolean);
           if (namePart.length < 2 || !nameWords.length) continue;
