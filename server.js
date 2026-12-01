@@ -3293,6 +3293,7 @@ if (token) {
       { command: "tracking", description: "Add tracking" },
       { command: "myid", description: "Show Telegram ID" },
       { command: "checkcode", description: "Look up a store credit code" },
+      { command: "stock", description: "Stock by category or search" },
       { command: "setpacking", description: "Set packing chat" },
       { command: "toship", description: "Orders by shipping day" }
     ]).catch(err => {
@@ -6697,7 +6698,48 @@ Choose an option.`,
     );
   }
 
-  async function sendStockList(chatId, title, list) {
+  // Category buttons for the stock lists, with how many products each has.
+  function stockCategoryMenu() {
+    const counts = new Map();
+    for (const product of products) {
+      const category = String(product.category || "Other");
+      counts.set(category, (counts.get(category) || 0) + 1);
+    }
+    const preferred = ["Oils", "Orals", "Peps", "Research Compounds", "Pharma"];
+    const categories = [...counts.keys()].sort((a, b) => {
+      const ia = preferred.indexOf(a), ib = preferred.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+    const label = category => category === "Research Compounds" ? "Pouches / Research" : category;
+    const buttons = [];
+    for (let i = 0; i < categories.length; i += 2) {
+      buttons.push(categories.slice(i, i + 2).map(category => ({ text: `${label(category)} (${counts.get(category)})`, callback_data: `admin_stock_cat:${category}` })));
+    }
+    buttons.push([{ text: `📋 Everything (${products.length})`, callback_data: "admin_stock_cat:*" }]);
+    buttons.push([{ text: "⚠️ Low stock", callback_data: "admin_stock_low" }, { text: "⬅️ Stock Centre", callback_data: "admin_stock" }]);
+    return { reply_markup: { inline_keyboard: buttons } };
+  }
+
+  // Search the stock by name, strength or category word ("peps", "oils",
+  // "pouches", "tren", "bac", "10mg").
+  function searchStock(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const all = getLiveProducts();
+    if (!q) return [];
+    if (CATEGORY_WORDS.includes(q)) {
+      const ids = new Set(productIdsForCategoryWord(q));
+      // Category words for stock include supplies such as BAC water.
+      if (["peps", "peptides", "peptide"].includes(q)) for (const p of all) if (p.category === "Peps") ids.add(Number(p.id));
+      return all.filter(product => ids.has(Number(product.id)));
+    }
+    const words = q.split(/\s+/).filter(Boolean);
+    return all.filter(product => {
+      const haystack = `${product.name} ${product.subtitle || ""} ${product.category || ""} ${product.section || ""}`.toLowerCase();
+      return words.every(word => haystack.includes(word));
+    });
+  }
+
+  async function sendStockList(chatId, title, list, grouped = false) {
     const waiting = [...orders.values()].filter(order => order.paymentStatus === "awaiting_payment");
     const confirming = [...orders.values()].filter(order => order.paymentStatus === "payment_submitted");
     const heldByProduct = new Map();
@@ -6718,15 +6760,30 @@ Choose an option.`,
         held ? `${held} held, no payment yet` : "",
         toConfirm ? `${toConfirm} waiting on your confirm` : ""
       ].filter(Boolean).join(", ");
-      const strength = extractStrength(product.name, product.subtitle);
-      const strengthPart = strength && !String(product.name || "").toLowerCase().includes(strength.replace(/\s/g, "").toLowerCase())
-        ? ` (${strength})`
-        : "";
+      const label = productVariantLabel(product);
+      const strengthPart = label ? ` (${label})` : "";
       const price = product.pricePence ? `£${(product.pricePence / 100).toFixed(2)}` : "";
-      return `#${product.id} • ${product.name}${strengthPart}${price ? ` — ${price}` : ""}: ${product.stock}${notes ? ` (${notes})` : ""}`;
-    }).join("\n");
+      const hidden = product.purchasable === false ? " · hidden" : "";
+      return { product, text: `#${product.id} • ${product.name}${strengthPart}${price ? ` — ${price}` : ""}: ${product.stock}${hidden}${notes ? ` (${notes})` : ""}` };
+    });
 
-    await sendLongMessage(chatId, `${title}\n\n${lines || "Nothing here."}`);
+    let body;
+    if (grouped) {
+      const groups = new Map();
+      for (const line of lines) {
+        const key = `${line.product.category || "Other"} · ${line.product.section || line.product.category || "Other"}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(line);
+      }
+      body = [...groups.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, items]) => `▸ ${key.split(" · ")[1]}\n${items.sort((x, y) => String(x.product.name).localeCompare(String(y.product.name))).map(item => item.text).join("\n")}`)
+        .join("\n\n");
+    } else {
+      body = lines.map(line => line.text).join("\n");
+    }
+
+    await sendLongMessage(chatId, `${title}\n\n${body || "Nothing here."}`);
   }
 
   /* =======================================================
@@ -7039,6 +7096,17 @@ Open the shop, check what is on promotion, and see when stock has been added. If
       return safeSendMessage(msg.chat.id, `✅ ${code} ${field} set to ${money(next)} (was ${money(current)}).${earnedNote}\nNo one was notified.`);
     }
   );
+
+  // /stock — stock by category menu; /stock WORD — search (e.g. /stock peps).
+  bot.onText(/^\/stock(?:@\w+)?(?:\s+([\s\S]+))?$/i, async (msg, match) => {
+    if (!isAdmin(msg.from?.id)) return;
+    const query = String(match?.[1] || "").trim();
+    if (!query) return safeSendMessage(msg.chat.id, "📋 STOCK\n\nPick a category, or send /stock and a word, e.g. /stock peps, /stock tren, /stock bac.", stockCategoryMenu());
+    reconcilePaidStock();
+    const found = searchStock(query);
+    if (!found.length) return safeSendMessage(msg.chat.id, `No products match "${query}".`, stockCategoryMenu());
+    return sendStockList(msg.chat.id, `🔍 STOCK: "${query}" (${found.length})`, found, found.length > 8);
+  });
 
   // /checkcode SC1234ABCD — admin lookup of a store credit code's history.
   bot.onText(/^\/checkcode(?:@\w+)?(?:\s+(\S+))?$/i, async (msg, match) => {
@@ -9578,11 +9646,23 @@ Choose a period.`,
         return;
       }
 
+      // All Stock: pick a category (or everything / search) instead of one
+      // huge list.
       if (data === "admin_stock_all") {
         if (!isAdmin(q.from?.id)) return;
         await bot.answerCallbackQuery(q.id).catch(() => {});
+        return safeSendMessage(chatId, "📋 ALL STOCK\n\nPick a category, or search any product with /stock and a word, e.g.\n/stock peps\n/stock tren\n/stock bac", stockCategoryMenu());
+      }
+
+      if (data.startsWith("admin_stock_cat:")) {
+        if (!isAdmin(q.from?.id)) return;
+        await bot.answerCallbackQuery(q.id).catch(() => {});
         reconcilePaidStock();
-        return sendStockList(chatId, "📋 ALL STOCK", getLiveProducts());
+        const category = data.slice("admin_stock_cat:".length);
+        const all = getLiveProducts();
+        const list = category === "*" ? all : all.filter(product => String(product.category || "") === category);
+        await sendStockList(chatId, `📋 ${category === "*" ? "ALL STOCK" : category.toUpperCase()} (${list.length})`, list, true);
+        return safeSendMessage(chatId, "Another category?", stockCategoryMenu());
       }
 
       if (
