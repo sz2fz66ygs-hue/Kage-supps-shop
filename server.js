@@ -1920,13 +1920,7 @@ app.post("/api/admin/orders/:id/tracking", (req, res) => {
   if (!order) return res.status(404).json({ error: "Order not found." });
   const tracking = String(req.body?.tracking || "").trim().slice(0, 60);
   if (!tracking) return res.status(400).json({ error: "Enter a tracking number." });
-  order.trackingNumber = tracking;
-  order.fulfilmentStatus = "shipped";
-  order.shippedAt = new Date().toISOString();
-  saveOrder(order);
-  if (order.telegramId) {
-    safeSendMessage(order.telegramId, `📦 Your order has been dispatched\n\nOrder #${order.orderId}\n\nTracking:\n${tracking}`).catch(() => {});
-  }
+  setOrderTracking(order, tracking).catch(() => {});
   res.json({ ok: true });
 });
 
@@ -2427,6 +2421,36 @@ function formatOrderItems(items) {
   return [...combined.values()].map(formatOrderItem).join("\n") || "No items";
 }
 
+// Royal Mail tracking numbers look like AB123456789GB.
+function trackingLink(tracking) {
+  const t = String(tracking || "").trim().toUpperCase();
+  return /^[A-Z]{2}\d{9}[A-Z]{2}$/.test(t) ? `https://www.royalmail.com/track-your-item#/tracking-results/${t}` : "";
+}
+
+// The one place tracking is added to an order, whichever way it was
+// entered (packing group, /tracking, Add tracking button, name lists,
+// /pack page). Saves it on the order the customer sees in My Orders and
+// sends them the same dispatch message with a tracking link.
+async function setOrderTracking(order, trackingRaw) {
+  const tracking = String(trackingRaw || "").trim().replace(/\s+/g, "").toUpperCase().slice(0, 60);
+  if (!order || !tracking) return null;
+  const already = order.trackingNumber === tracking;
+  order.trackingNumber = tracking;
+  order.fulfilmentStatus = "shipped";
+  order.shippedAt = order.shippedAt || new Date().toISOString();
+  order.trackingAddedAt = new Date().toISOString();
+  saveOrder(order);
+  if (order.telegramId && !already) {
+    const link = trackingLink(tracking);
+    await safeSendMessage(
+      order.telegramId,
+      `📦 Your order has been dispatched\n\nOrder #${order.orderId}\n\nTracking:\n${tracking}${link ? `\n\nTrack it here:\n${link}` : ""}\n\nYou can also see this in 📦 My Orders.\n\nTap below when it arrives.`,
+      { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]] } }
+    );
+  }
+  return tracking;
+}
+
 async function sendPackingSlip(order) {
   const packingChat = getPackingChatId();
   const ids = new Set();
@@ -2873,6 +2897,42 @@ if (getMetaValue("storewidePromo:discountPercent") === null) {
 // One-off repair: switch back on promotions that were paused automatically
 // by the "One buyer only" setting after a sale. Promotions paused by hand
 // are left alone (they have no usedByOrderId).
+// One-off: Memantine 5mg (#242) and 10mg (#248) become one product,
+// #242 Memantine 10mg at £6, with 20 strips available. Orders that
+// haven't gone out yet are switched to it so packing slips say 10mg.
+if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
+  const KEEP = 242, DROP = 248, AVAILABLE = 20;
+  const notSentYet = order => ["awaiting_payment", "payment_submitted", "paid"].includes(order.paymentStatus) &&
+    !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+  let switched = 0;
+  for (const order of orders.values()) {
+    if (!notSentYet(order)) continue;
+    let changed = false;
+    for (const item of order.items || []) {
+      if (Number(item.id) === KEEP || Number(item.id) === DROP) {
+        item.id = KEEP;
+        item.name = "Memantine";
+        item.subtitle = "10mg • 10 tablets per strip";
+        changed = true;
+      }
+    }
+    if (changed) { saveOrder(order); switched += 1; }
+  }
+  // Exactly what the admin said is available to sell.
+  setInventoryStmt.run(KEEP, AVAILABLE);
+  db.prepare("DELETE FROM inventory WHERE product_id = ?").run(DROP);
+  promotionsApi.clearPriceOverride(KEEP);
+  promotionsApi.clearPriceOverride(DROP);
+  const keep = productsById.get(KEEP);
+  if (keep) Object.assign(keep, { subtitle: "10mg • 10 tablets per strip", pricePence: 600, purchasable: true });
+  const dropIndex = products.findIndex(product => Number(product.id) === DROP);
+  if (dropIndex !== -1) products.splice(dropIndex, 1);
+  productsById.delete(DROP);
+  try { saveProductsFile(); } catch {}
+  console.log(`Memantine: merged into #${KEEP} 10mg £6, stock ${AVAILABLE}, ${switched} order(s) switched`);
+  setMetaValue("fix:memantine_10mg_v1", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
@@ -3293,6 +3353,7 @@ if (token) {
       { command: "tracking", description: "Add tracking" },
       { command: "myid", description: "Show Telegram ID" },
       { command: "checkcode", description: "Look up a store credit code" },
+      { command: "stock", description: "Stock by category or search" },
       { command: "setpacking", description: "Set packing chat" },
       { command: "toship", description: "Orders by shipping day" }
     ]).catch(err => {
@@ -5059,6 +5120,8 @@ app.get("/api/my-orders", (req, res) => {
       fulfilmentStatus: order.fulfilmentStatus,
       createdAt: order.createdAt,
       items: (order.items || []).map(formatOrderItem),
+      trackingNumber: order.trackingNumber || "",
+      trackingLink: trackingLink(order.trackingNumber),
       address: order.address || "",
       customerName: order.customerName || "",
       phone: order.phone || ""
@@ -6697,7 +6760,48 @@ Choose an option.`,
     );
   }
 
-  async function sendStockList(chatId, title, list) {
+  // Category buttons for the stock lists, with how many products each has.
+  function stockCategoryMenu() {
+    const counts = new Map();
+    for (const product of products) {
+      const category = String(product.category || "Other");
+      counts.set(category, (counts.get(category) || 0) + 1);
+    }
+    const preferred = ["Oils", "Orals", "Peps", "Research Compounds", "Pharma"];
+    const categories = [...counts.keys()].sort((a, b) => {
+      const ia = preferred.indexOf(a), ib = preferred.indexOf(b);
+      return (ia === -1 ? 99 : ia) - (ib === -1 ? 99 : ib) || a.localeCompare(b);
+    });
+    const label = category => category === "Research Compounds" ? "Pouches / Research" : category;
+    const buttons = [];
+    for (let i = 0; i < categories.length; i += 2) {
+      buttons.push(categories.slice(i, i + 2).map(category => ({ text: `${label(category)} (${counts.get(category)})`, callback_data: `admin_stock_cat:${category}` })));
+    }
+    buttons.push([{ text: `📋 Everything (${products.length})`, callback_data: "admin_stock_cat:*" }]);
+    buttons.push([{ text: "⚠️ Low stock", callback_data: "admin_stock_low" }, { text: "⬅️ Stock Centre", callback_data: "admin_stock" }]);
+    return { reply_markup: { inline_keyboard: buttons } };
+  }
+
+  // Search the stock by name, strength or category word ("peps", "oils",
+  // "pouches", "tren", "bac", "10mg").
+  function searchStock(query) {
+    const q = String(query || "").trim().toLowerCase();
+    const all = getLiveProducts();
+    if (!q) return [];
+    if (CATEGORY_WORDS.includes(q)) {
+      const ids = new Set(productIdsForCategoryWord(q));
+      // Category words for stock include supplies such as BAC water.
+      if (["peps", "peptides", "peptide"].includes(q)) for (const p of all) if (p.category === "Peps") ids.add(Number(p.id));
+      return all.filter(product => ids.has(Number(product.id)));
+    }
+    const words = q.split(/\s+/).filter(Boolean);
+    return all.filter(product => {
+      const haystack = `${product.name} ${product.subtitle || ""} ${product.category || ""} ${product.section || ""}`.toLowerCase();
+      return words.every(word => haystack.includes(word));
+    });
+  }
+
+  async function sendStockList(chatId, title, list, grouped = false) {
     const waiting = [...orders.values()].filter(order => order.paymentStatus === "awaiting_payment");
     const confirming = [...orders.values()].filter(order => order.paymentStatus === "payment_submitted");
     const heldByProduct = new Map();
@@ -6718,15 +6822,30 @@ Choose an option.`,
         held ? `${held} held, no payment yet` : "",
         toConfirm ? `${toConfirm} waiting on your confirm` : ""
       ].filter(Boolean).join(", ");
-      const strength = extractStrength(product.name, product.subtitle);
-      const strengthPart = strength && !String(product.name || "").toLowerCase().includes(strength.replace(/\s/g, "").toLowerCase())
-        ? ` (${strength})`
-        : "";
+      const label = productVariantLabel(product);
+      const strengthPart = label ? ` (${label})` : "";
       const price = product.pricePence ? `£${(product.pricePence / 100).toFixed(2)}` : "";
-      return `#${product.id} • ${product.name}${strengthPart}${price ? ` — ${price}` : ""}: ${product.stock}${notes ? ` (${notes})` : ""}`;
-    }).join("\n");
+      const hidden = product.purchasable === false ? " · hidden" : "";
+      return { product, text: `#${product.id} • ${product.name}${strengthPart}${price ? ` — ${price}` : ""}: ${product.stock}${hidden}${notes ? ` (${notes})` : ""}` };
+    });
 
-    await sendLongMessage(chatId, `${title}\n\n${lines || "Nothing here."}`);
+    let body;
+    if (grouped) {
+      const groups = new Map();
+      for (const line of lines) {
+        const key = `${line.product.category || "Other"} · ${line.product.section || line.product.category || "Other"}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(line);
+      }
+      body = [...groups.entries()]
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([key, items]) => `▸ ${key.split(" · ")[1]}\n${items.sort((x, y) => String(x.product.name).localeCompare(String(y.product.name))).map(item => item.text).join("\n")}`)
+        .join("\n\n");
+    } else {
+      body = lines.map(line => line.text).join("\n");
+    }
+
+    await sendLongMessage(chatId, `${title}\n\n${body || "Nothing here."}`);
   }
 
   /* =======================================================
@@ -6962,15 +7081,9 @@ Open the shop, check what is on promotion, and see when stock has been added. If
     const order = orders.get(orderId);
     if (!order) return safeSendMessage(msg.chat.id, "Order not found.");
     if (order.paymentStatus !== "paid") return safeSendMessage(msg.chat.id, `#${orderId} is not paid yet, so no tracking was added.`);
-    order.trackingNumber = tracking;
-    order.fulfilmentStatus = "shipped";
-    order.shippedAt = new Date().toISOString();
     const dispatchDay = formatShippingDay(getShippingDay(order));
     order.dispatchDay = dispatchDay;
-    saveOrder(order);
-    if (order.telegramId) {
-      safeSendMessage(order.telegramId, `📦 Your order has been dispatched\n\nOrder #${orderId}\n\nTracking:\n${tracking}\n\nDispatch: ${dispatchDay}`);
-    }
+    await setOrderTracking(order, tracking);
     return safeSendMessage(msg.chat.id, `✅ #${orderId} dispatched\nTracking: ${tracking}\nDispatch day: ${dispatchDay}`);
   });
 
@@ -7039,6 +7152,17 @@ Open the shop, check what is on promotion, and see when stock has been added. If
       return safeSendMessage(msg.chat.id, `✅ ${code} ${field} set to ${money(next)} (was ${money(current)}).${earnedNote}\nNo one was notified.`);
     }
   );
+
+  // /stock — stock by category menu; /stock WORD — search (e.g. /stock peps).
+  bot.onText(/^\/stock(?:@\w+)?(?:\s+([\s\S]+))?$/i, async (msg, match) => {
+    if (!isAdmin(msg.from?.id)) return;
+    const query = String(match?.[1] || "").trim();
+    if (!query) return safeSendMessage(msg.chat.id, "📋 STOCK\n\nPick a category, or send /stock and a word, e.g. /stock peps, /stock tren, /stock bac.", stockCategoryMenu());
+    reconcilePaidStock();
+    const found = searchStock(query);
+    if (!found.length) return safeSendMessage(msg.chat.id, `No products match "${query}".`, stockCategoryMenu());
+    return sendStockList(msg.chat.id, `🔍 STOCK: "${query}" (${found.length})`, found, found.length > 8);
+  });
 
   // /checkcode SC1234ABCD — admin lookup of a store credit code's history.
   bot.onText(/^\/checkcode(?:@\w+)?(?:\s+(\S+))?$/i, async (msg, match) => {
@@ -7481,7 +7605,7 @@ Open the shop, check what is on promotion, and see when stock has been added. If
 
       return safeSendMessage(
         msg.chat.id,
-        `📦 Order #${order.orderId}\n\n${items}\n\nTotal: ${money(order.totalPence)}\nStatus: ${getOrderStatusText(order)}${order.trackingNumber ? `\nTracking: ${order.trackingNumber}` : ""}`
+        `📦 Order #${order.orderId}\n\n${items}\n\nTotal: ${money(order.totalPence)}\nStatus: ${getOrderStatusText(order)}${order.trackingNumber ? `\nTracking: ${order.trackingNumber}${trackingLink(order.trackingNumber) ? `\n${trackingLink(order.trackingNumber)}` : ""}` : ""}`
       );
     }
   );
@@ -7731,16 +7855,7 @@ Reserved stock is now committed to the order.`
         );
       }
 
-      order.trackingNumber =
-        trackingNumber;
-
-      order.fulfilmentStatus =
-        "shipped";
-
-      order.shippedAt =
-        new Date().toISOString();
-
-      saveOrder(order);
+      const saved = await setOrderTracking(order, trackingNumber);
 
       await safeSendMessage(
         msg.chat.id,
@@ -7751,22 +7866,10 @@ Order:
 #${orderId}
 
 Tracking:
-${trackingNumber}`
-      );
+${saved}
 
-      if (order.telegramId) {
-        await safeSendMessage(
-          order.telegramId,
-          `📦 Your order has been dispatched\n\nOrder:\n#${orderId}\n\nTracking:\n${trackingNumber}\n\nThis is for next-day delivery (Royal Mail dependent).\n\nTap below when it arrives.`,
-          {
-            reply_markup: {
-              inline_keyboard: [[
-                { text: "✅ I've received it", callback_data: `received_${orderId}` }
-              ]]
-            }
-          }
-        );
-      }
+The customer has been sent it and can see it in My Orders.`
+      );
     }
   );
 
@@ -9578,11 +9681,23 @@ Choose a period.`,
         return;
       }
 
+      // All Stock: pick a category (or everything / search) instead of one
+      // huge list.
       if (data === "admin_stock_all") {
         if (!isAdmin(q.from?.id)) return;
         await bot.answerCallbackQuery(q.id).catch(() => {});
+        return safeSendMessage(chatId, "📋 ALL STOCK\n\nPick a category, or search any product with /stock and a word, e.g.\n/stock peps\n/stock tren\n/stock bac", stockCategoryMenu());
+      }
+
+      if (data.startsWith("admin_stock_cat:")) {
+        if (!isAdmin(q.from?.id)) return;
+        await bot.answerCallbackQuery(q.id).catch(() => {});
         reconcilePaidStock();
-        return sendStockList(chatId, "📋 ALL STOCK", getLiveProducts());
+        const category = data.slice("admin_stock_cat:".length);
+        const all = getLiveProducts();
+        const list = category === "*" ? all : all.filter(product => String(product.category || "") === category);
+        await sendStockList(chatId, `📋 ${category === "*" ? "ALL STOCK" : category.toUpperCase()} (${list.length})`, list, true);
+        return safeSendMessage(chatId, "Another category?", stockCategoryMenu());
       }
 
       if (
@@ -10566,7 +10681,7 @@ This will mark the order as cancelled.`,
         if (!matches.length) return safeSendMessage(chatId, "📦 My Orders\n\nNo orders found yet.");
 
         for (const order of matches) {
-          const tracking = order.trackingNumber ? `\nTracking: ${order.trackingNumber}` : "";
+          const tracking = order.trackingNumber ? `\nTracking: ${order.trackingNumber}${trackingLink(order.trackingNumber) ? `\n${trackingLink(order.trackingNumber)}` : ""}` : "";
           const items = (order.items || []).map(formatOrderItem).join("\n");
           const buttons = order.paymentStatus === "paid" && order.fulfilmentStatus === "shipped" && !order.receivedAt
             ? [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]]
@@ -11422,7 +11537,7 @@ No orders found yet.`
             order => {
               const tracking =
                 order.trackingNumber
-                  ? `\nTracking: ${order.trackingNumber}`
+                  ? `\nTracking: ${order.trackingNumber}${trackingLink(order.trackingNumber) ? `\n${trackingLink(order.trackingNumber)}` : ""}`
                   : "";
               const items = (order.items || [])
                 .map(formatOrderItem)
@@ -11681,7 +11796,14 @@ Tap Open Shop to launch the Mini App.`,
 
       // Auto-tracking: one or many lines of "NAME TRACKINGNUMBER"
       // Skip if any admin input is waiting
-      const adminInputPending = pendingBulkChange.has(chatId) || pendingBulkProducts.has(chatId) || pendingBulkStock.has(chatId) || pendingBulkPrice.has(chatId) || pendingAddProduct.has(chatId) || pendingBroadcast.has(chatId) || pendingWelcome.has(chatId) || pendingGroupWelcome.has(chatId) || pendingGroupStart.has(chatId) || pendingPromotionCreate.has(chatId) || pendingPromotionEdit.has(chatId) || pendingSpendThreshold.has(chatId);
+      // The Add tracking screen waits for "the next order number" after each
+      // one. Anything that isn't an order number closes it, so the message
+      // is handled normally (e.g. "NAME TRACKING").
+      const trackState = pendingAdminTracking.get(chatId);
+      if (trackState && trackState.stage === "order" && !/^#?\d+$/.test(String(msg.text || "").trim())) {
+        pendingAdminTracking.delete(chatId);
+      }
+      const adminInputPending = pendingBulkChange.has(chatId) || pendingBulkProducts.has(chatId) || pendingBulkStock.has(chatId) || pendingBulkPrice.has(chatId) || pendingAddProduct.has(chatId) || pendingBroadcast.has(chatId) || pendingWelcome.has(chatId) || pendingGroupWelcome.has(chatId) || pendingGroupStart.has(chatId) || pendingPromotionCreate.has(chatId) || pendingPromotionEdit.has(chatId) || pendingSpendThreshold.has(chatId) || pendingAdminTrackingByName.has(chatId) || pendingAdminTracking.has(chatId);
       if (chatId && isAdmin(msg.from?.id) && msg.text && !msg.text.startsWith("/") && !adminInputPending) {
         const lines = String(msg.text).split(/\n+/).map(line => line.trim()).filter(Boolean);
         const done = [];
@@ -11701,17 +11823,7 @@ Tap Open Shop to launch the Mini App.`,
               missed.push(`${line} — no paid order #${byOrderId[1]}`);
               continue;
             }
-            order.trackingNumber = tracking;
-            order.fulfilmentStatus = "shipped";
-            order.shippedAt = new Date().toISOString();
-            saveOrder(order);
-            if (order.telegramId) {
-              await safeSendMessage(
-                order.telegramId,
-                `📦 Your order has been dispatched\n\nOrder:\n#${order.orderId}\n\nTracking:\n${tracking}\n\nThis is for next-day delivery (Royal Mail dependent).\n\nTap below when it arrives.`,
-                { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]] } }
-              );
-            }
+            await setOrderTracking(order, tracking);
             done.push(`#${order.orderId} · ${shippingName(order)} · ${tracking}`);
             continue;
           }
@@ -11732,17 +11844,7 @@ Tap Open Shop to launch the Mini App.`,
             continue;
           }
           const order = matches[0];
-          order.trackingNumber = tracking;
-          order.fulfilmentStatus = "shipped";
-          order.shippedAt = new Date().toISOString();
-          saveOrder(order);
-          if (order.telegramId) {
-            await safeSendMessage(
-              order.telegramId,
-              `📦 Your order has been dispatched\n\nOrder:\n#${order.orderId}\n\nTracking:\n${tracking}\n\nThis is for next-day delivery (Royal Mail dependent).\n\nTap below when it arrives.`,
-              { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]] } }
-            );
-          }
+          await setOrderTracking(order, tracking);
           done.push(`#${order.orderId} · ${order.customerName} · ${tracking}`);
         }
         if (done.length || missed.length) {
@@ -12287,15 +12389,7 @@ function parseFreeTextDeal(text) {
             continue;
           }
           const order = matches[0];
-          order.trackingNumber = trackingNumber;
-          order.fulfilmentStatus = "shipped";
-          order.shippedAt = new Date().toISOString();
-          saveOrder(order);
-          if (order.telegramId) {
-            await safeSendMessage(order.telegramId, `📦 Your order has been dispatched\n\nOrder #${order.orderId}\n\nTracking:\n${trackingNumber}\n\nTap below when it arrives.`, {
-              reply_markup: { inline_keyboard: [[{ text: "✅ Received", callback_data: `received_${order.orderId}` }]] }
-            });
-          }
+          await setOrderTracking(order, trackingNumber);
           done.push(`#${order.orderId} ${order.customerName} · ${trackingNumber}`);
         }
         return safeSendMessage(chatId, `🚚 TRACKING\n\n${done.length ? "Sent:\n" + done.join("\n") : "None sent."}${failed.length ? "\n\nSkipped:\n" + failed.join("\n") : ""}\n\nSend more, or /admin to stop.`);
@@ -12375,36 +12469,13 @@ function parseFreeTextDeal(text) {
           );
         }
 
-        order.trackingNumber =
-          text;
-
-        order.fulfilmentStatus =
-          "shipped";
-
-        order.shippedAt =
-          new Date().toISOString();
-
-        saveOrder(order);
+        const saved = await setOrderTracking(order, text);
 
         pendingAdminTracking.set(chatId, { stage: "order" });
         await safeSendMessage(
           chatId,
-          `✅ Tracking saved\n\nOrder #${orderId}\n${text}\n\nSend the next order number, or /admin to stop.`
+          `✅ Tracking saved\n\nOrder #${orderId}\n${saved}\n\nThe customer has been sent it and can see it in My Orders.\n\nSend the next order number, or /admin to stop.`
         );
-
-        if (order.telegramId) {
-          await safeSendMessage(
-            order.telegramId,
-
-`📦 Your order has been dispatched
-
-Order:
-#${orderId}
-
-Tracking:
-${text}`
-          );
-        }
 
         return;
       }
