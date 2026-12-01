@@ -4668,8 +4668,10 @@ app.post(
         return res.status(400).json({ error: "Telegram handle does not match your account." });
       }
       const resolvedTelegram = typedHandle || buyer?.username || "";
-      if (!resolvedTelegram) {
-        return res.status(400).json({ error: "Telegram username is required to place an order." });
+      // Customers without a Telegram @username can still order: their
+      // verified Telegram account ID identifies them.
+      if (!resolvedTelegram && !buyer) {
+        return res.status(400).json({ error: "Open the shop with the 🛍 Open Shop button in the bot chat, then try again." });
       }
 
       // Everything below up to saveOrder() is synchronous on purpose: no other
@@ -4694,7 +4696,7 @@ app.post(
         phone: String(customer?.phone || _formPhone || "").trim().slice(0, 40),
         personalTenPence: priced.personalTenPence,
         personalTenGrant: priced.personalTenGrant,
-        telegramUsername: "@" + resolvedTelegram,
+        telegramUsername: resolvedTelegram ? "@" + resolvedTelegram : "",
         // Only a verified Telegram ID is trusted for credit, referrals and
         // order lookups. An unverified ID is kept for messages only.
         telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null),

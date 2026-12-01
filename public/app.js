@@ -2250,9 +2250,11 @@ async function submitOrder() {
     document.getElementById("telegramHandle").readOnly = true;
     return;
   }
+  // Customers without a Telegram @username can still order; their Telegram
+  // account (sent as initData) identifies them.
   const telegramUsername = identity.username || "";
-  if (!telegramUsername) {
-    setStatus("Open the shop from the Telegram bot so your account is locked.", "error");
+  if (!telegramUsername && !identity.id) {
+    setStatus("Open the shop with the 🛍 Open Shop button in the bot chat, then try again.", "error");
     return;
   }
 
