@@ -2385,14 +2385,31 @@ async function sendShippingStages(chatId) {
   return safeSendMessage(chatId, `📦 TO SHIP\n\n${lines.join("\n\n")}`);
 }
 
+// Which exact product this is, e.g. "30ml vial", "40mcg • 100 tablets per
+// tub". Normally just the strength (first part of the subtitle); if another
+// product with the same name has the same strength, the pack size is added
+// so the two can never be confused on an order sheet.
+function productVariantLabel(item) {
+  const product = productsById.get(Number(item.id));
+  const name = String(item.name || product?.name || "");
+  const subtitle = String(item.subtitle || product?.subtitle || "").trim();
+  if (!subtitle) return "";
+  const parts = subtitle.split(/\s*•\s*/).filter(Boolean);
+  const first = parts[0] || subtitle;
+  const sameFirst = [...productsById.values()].filter(other =>
+    Number(other.id) !== Number(item.id) &&
+    String(other.name || "").toLowerCase() === name.toLowerCase() &&
+    String(other.subtitle || "").split(/\s*•\s*/)[0].toLowerCase() === first.toLowerCase()
+  );
+  return sameFirst.length ? parts.join(" • ") : first;
+}
+
 function formatOrderItem(item) {
   const qty = Number(item.quantity || 0);
   const product = productsById.get(Number(item.id));
   const name = item.name || product?.name || "Item";
-  const subtitle = item.subtitle || product?.subtitle || "";
-  const strength = extractStrength(name, subtitle);
-  const strengthPart = strength ? ` (${strength})` : "";
-  return `${qty} × ${name}${strengthPart}`;
+  const label = productVariantLabel(item);
+  return `${qty} × ${name}${label ? ` (${label})` : ""}`;
 }
 
 function formatOrderItems(items) {
@@ -3352,7 +3369,7 @@ async function sendRestockNotices(lines = [...restockQueue]) {
 async function postOrderToGroup(order) {
   const groupId = getMetaValue("orders_group_id");
   if (!groupId || !order) return;
-  const items = (order.items || []).map(item => `${item.quantity} × ${item.name}`).join("\n") || "No items";
+  const items = formatOrderItems(order.items);
   const when = new Date(order.createdAt || Date.now());
   const stamp = when.toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" });
   await safeSendMessage(groupId, `#${order.orderId} · ${stamp}\n${getOrderStatusText(order)}`);
@@ -3602,7 +3619,7 @@ async function sendWeeklyRegulars() {
     if (order.paymentStatus !== "paid") continue;
     if (new Date(order.paidAt || order.createdAt || 0).getTime() < since) continue;
     for (const item of order.items || []) {
-      const key = item.name || ("#" + item.id);
+      const key = formatOrderItem({ ...item, quantity: 0 }).replace(/^0 × /, "");
       counts.set(key, (counts.get(key) || 0) + Number(item.quantity || 0));
     }
   }
@@ -4844,7 +4861,7 @@ app.post(
       const appliedDiscountCode = order.discountCode;
       const appliedStorewideCode = order.storewideCode;
       const usdtQuote = order.quotedUsdt;
-      const itemLines = order.items.map(item => `${item.quantity} × ${item.name}`).join("\n");
+      const itemLines = formatOrderItems(order.items);
 
       // Notifications must never turn a saved order into an error for the customer.
       try {
@@ -5041,7 +5058,7 @@ app.get("/api/my-orders", (req, res) => {
       paymentStatus: order.paymentStatus,
       fulfilmentStatus: order.fulfilmentStatus,
       createdAt: order.createdAt,
-      items: (order.items || []).map(i => i.quantity + " × " + i.name),
+      items: (order.items || []).map(formatOrderItem),
       address: order.address || "",
       customerName: order.customerName || "",
       phone: order.phone || ""
@@ -6058,7 +6075,7 @@ Choose an option below.`,
     const lines = items.map((item, idx) => {
       const tick = selected.has(idx) ? "☑" : "☐";
       const lineTotal = item.lineTotalPence || (item.pricePence * item.quantity);
-      return `${tick} ${item.quantity} × ${item.name} — ${money(lineTotal)}`;
+      return `${tick} ${formatOrderItem(item)} — ${money(lineTotal)}`;
     });
     const totalSelected = items.reduce((sum, item, idx) => {
       if (!selected.has(idx)) return sum;
@@ -7374,7 +7391,7 @@ Open the shop, check what is on promotion, and see when stock has been added. If
       }
 
       const items = (order.items || [])
-        .map(item => `${item.quantity} × ${item.name}`)
+        .map(formatOrderItem)
         .join("\n");
 
       return safeSendMessage(
@@ -10442,7 +10459,7 @@ This will mark the order as cancelled.`,
 
         for (const order of matches) {
           const tracking = order.trackingNumber ? `\nTracking: ${order.trackingNumber}` : "";
-          const items = (order.items || []).map(item => `${item.quantity} × ${item.name}`).join("\n");
+          const items = (order.items || []).map(formatOrderItem).join("\n");
           const buttons = order.paymentStatus === "paid" && order.fulfilmentStatus === "shipped" && !order.receivedAt
             ? [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]]
             : [];
@@ -11300,7 +11317,7 @@ No orders found yet.`
                   ? `\nTracking: ${order.trackingNumber}`
                   : "";
               const items = (order.items || [])
-                .map(item => `${item.quantity} × ${item.name}`)
+                .map(formatOrderItem)
                 .join("\n");
 
               return (
@@ -11669,7 +11686,7 @@ Tap Open Shop to launch the Mini App.`,
           const items = order.items || [];
           const selectedItems = [...state.selected].map(idx => items[idx]).filter(Boolean);
           const totalPence = selectedItems.reduce((sum, item) => sum + (item.lineTotalPence || (item.pricePence * item.quantity) || 0), 0);
-          const itemList = selectedItems.map(item => `${item.quantity} × ${item.name}`).join("\n");
+          const itemList = selectedItems.map(formatOrderItem).join("\n");
           let customerMsg;
           if (text.toLowerCase() === "/skip" || text === "") {
             customerMsg = `We've refunded the following items as store credit:\n\n${itemList}\n\n${money(totalPence)} has been added to your store credit. Sorry for the inconvenience.`;
