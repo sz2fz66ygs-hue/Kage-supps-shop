@@ -2328,6 +2328,17 @@ function getShippingDay(order) {
   return next;
 }
 
+// When the order was placed, in UK time: "Mon 30 Nov, 14:05"
+// (short form for buttons: "30 Nov 14:05").
+function formatOrderedAt(order, short = false) {
+  const when = new Date(order?.createdAt || 0);
+  if (!when.getTime()) return "unknown";
+  const options = short
+    ? { timeZone: "Europe/London", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false }
+    : { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", hour12: false };
+  return when.toLocaleString("en-GB", options).replace(/,(?= \d{2}:)/, short ? "" : ",");
+}
+
 function startOfDay(date) {
   const d = new Date(date);
   d.setHours(0, 0, 0, 0);
@@ -6076,6 +6087,7 @@ Choose an option below.`,
 
     const packing = [
       `📦 #${order.orderId} · ${units} units`,
+      `Ordered: ${formatOrderedAt(order)}`,
       dayLabel ? `Dispatch: ${dayLabel}` : "",
       getOrderStatusText(order),
       "",
@@ -8760,15 +8772,23 @@ The review has been removed.`,
         if (!list.length) return safeSendMessage(chatId, "📦 READY TO PACK\n\nNo paid orders waiting to be packed.", {
           reply_markup: { inline_keyboard: [[{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]] }
         });
-        const buttons = list.slice(0, 15).map(order => {
+        const shown = list.slice(0, 15);
+        const buttons = shown.map(order => {
           const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
           const day = getShippingDay(order);
           const dayLabel = day ? formatShippingDay(day).split(" ")[0] : "";
           const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-          return [{ text: `#${order.orderId} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
+          // Order time near the start, so it still shows if the label is cut off.
+          return [{ text: `#${order.orderId} · ${formatOrderedAt(order, true)} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
         });
         buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
-        return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
+        const lines = shown.map(order => {
+          const day = getShippingDay(order);
+          const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
+          return `#${order.orderId} · ${shippingName(order)}${packed}\nOrdered ${formatOrderedAt(order)}${order.paidAt ? ` · paid ${formatOrderedAt({ createdAt: order.paidAt }, true)}` : ""}${day ? ` · ships ${formatShippingDay(day).split(" ")[0]}` : ""}`;
+        }).join("\n\n");
+        const more = list.length > shown.length ? `\n\n+ ${list.length - shown.length} more` : "";
+        return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n${lines}${more}\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
           reply_markup: { inline_keyboard: buttons }
         });
       }
