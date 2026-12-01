@@ -2874,10 +2874,10 @@ if (getMetaValue("storewidePromo:discountPercent") === null) {
 // by the "One buyer only" setting after a sale. Promotions paused by hand
 // are left alone (they have no usedByOrderId).
 // One-off: Memantine 5mg (#242) and 10mg (#248) become one product,
-// #242 Memantine 10mg at £6, with 30 strips on the shelf. Orders that
+// #242 Memantine 10mg at £6, with 20 strips available. Orders that
 // haven't gone out yet are switched to it so packing slips say 10mg.
 if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
-  const KEEP = 242, DROP = 248, ON_SHELF = 30;
+  const KEEP = 242, DROP = 248, AVAILABLE = 20;
   const notSentYet = order => ["awaiting_payment", "payment_submitted", "paid"].includes(order.paymentStatus) &&
     !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
   let switched = 0;
@@ -2894,14 +2894,8 @@ if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
     }
     if (changed) { saveOrder(order); switched += 1; }
   }
-  // Strips already set aside for paid orders that haven't gone out come
-  // off the shelf count, as for every product.
-  const setAside = [...orders.values()]
-    .filter(order => order.paymentStatus === "paid" && order.stockDeducted && notSentYet(order))
-    .flatMap(order => order.items || [])
-    .filter(item => Number(item.id) === KEEP)
-    .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
-  setInventoryStmt.run(KEEP, Math.max(0, ON_SHELF - setAside));
+  // Exactly what the admin said is available to sell.
+  setInventoryStmt.run(KEEP, AVAILABLE);
   db.prepare("DELETE FROM inventory WHERE product_id = ?").run(DROP);
   promotionsApi.clearPriceOverride(KEEP);
   promotionsApi.clearPriceOverride(DROP);
@@ -2911,7 +2905,7 @@ if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
   if (dropIndex !== -1) products.splice(dropIndex, 1);
   productsById.delete(DROP);
   try { saveProductsFile(); } catch {}
-  console.log(`Memantine: merged into #${KEEP} 10mg £6, stock ${Math.max(0, ON_SHELF - setAside)} (${setAside} set aside for unsent paid orders), ${switched} order(s) switched`);
+  console.log(`Memantine: merged into #${KEEP} 10mg £6, stock ${AVAILABLE}, ${switched} order(s) switched`);
   setMetaValue("fix:memantine_10mg_v1", "done");
 }
 
