@@ -6093,6 +6093,88 @@ Choose an option below.`,
     return safeSendMessage(chatId, text, { reply_markup: { inline_keyboard: keyboard } });
   }
 
+  function readyToPackList() {
+    return [...orders.values()]
+      .filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered" && !order.trackingNumber && !(order.cleared || []).includes("dispatch"))
+      .sort((a, b) => {
+        const dayA = getShippingDay(a)?.getTime() || 0;
+        const dayB = getShippingDay(b)?.getTime() || 0;
+        if (dayA !== dayB) return dayA - dayB;
+        return new Date(a.paidAt || a.createdAt || 0) - new Date(b.paidAt || b.createdAt || 0);
+      });
+  }
+
+  function renderReadyToPack(startRaw) {
+    const list = readyToPackList();
+    if (!list.length) {
+      return {
+        text: "📦 READY TO PACK\n\nNothing waiting. All packed orders have been sent.",
+        reply_markup: { inline_keyboard: [[{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]] }
+      };
+    }
+    const PAGE = 15;
+    let start = Math.max(0, Number(startRaw) || 0);
+    if (start >= list.length) start = Math.max(0, list.length - PAGE);
+    start -= start % PAGE;
+    const shown = list.slice(start, start + PAGE);
+    const packedCount = list.filter(order => order.fulfilmentStatus === "packed").length;
+
+    const buttons = shown.map(order => {
+      const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+      const isPacked = order.fulfilmentStatus === "packed";
+      return [
+        // Order time near the start, so it still shows if the label is cut off.
+        { text: `${isPacked ? "✅ " : ""}#${order.orderId} · ${formatOrderedAt(order, true)} · ${shippingName(order)} · ${units}u`, callback_data: `admin_order_${order.orderId}` },
+        isPacked
+          ? { text: "🚚 Sent", callback_data: `rp_disp:${order.orderId}:${start}` }
+          : { text: "✅ Packed", callback_data: `rp_pack:${order.orderId}:${start}` }
+      ];
+    });
+    const nav = [];
+    if (start > 0) nav.push({ text: "◀ Prev", callback_data: `admin_ready_pack:${start - PAGE}` });
+    if (start + PAGE < list.length) nav.push({ text: "Next ▶", callback_data: `admin_ready_pack:${start + PAGE}` });
+    if (nav.length) buttons.push(nav);
+    if (packedCount) buttons.push([{ text: `🚚 Send all packed (${packedCount})`, callback_data: `rp_dispall_ask:${start}` }]);
+    buttons.push([{ text: "🔄 Refresh", callback_data: `rp_view:0:${start}` }, { text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
+
+    const lines = shown.map(order => {
+      const day = getShippingDay(order);
+      const isPacked = order.fulfilmentStatus === "packed";
+      return `${isPacked ? "✅" : "⬜"} #${order.orderId} · ${shippingName(order)}\nOrdered ${formatOrderedAt(order)}${order.paidAt ? ` · paid ${formatOrderedAt({ createdAt: order.paidAt }, true)}` : ""}${day ? ` · ships ${formatShippingDay(day).split(" ")[0]}` : ""}`;
+    }).join("\n\n");
+    const range = list.length > PAGE ? `Showing ${start + 1}–${start + shown.length} of ${list.length}. Use Next ▶ for the newer ones.\n\n` : "";
+    return {
+      text: `📦 READY TO PACK (${list.length}) · ${packedCount} packed\n\n${range}${lines}\n\nTap ✅ Packed when an order is packed, then 🚚 Sent (or Send all packed) when it goes out. Tap an order to see its details.`,
+      reply_markup: { inline_keyboard: buttons }
+    };
+  }
+
+  // Update the message the button was on; send a new one if that fails.
+  async function editOrSend(chatId, messageId, text, replyMarkup) {
+    if (messageId) {
+      try {
+        return await bot.editMessageText(text, { chat_id: chatId, message_id: messageId, reply_markup: replyMarkup });
+      } catch (err) {
+        if (/message is not modified/i.test(String(err?.message || err?.response?.body?.description || ""))) return null;
+      }
+    }
+    return safeSendMessage(chatId, text, { reply_markup: replyMarkup });
+  }
+
+  // Marks an order dispatched (no tracking yet) and tells the customer.
+  async function dispatchOrder(order) {
+    order.fulfilmentStatus = "shipped";
+    order.shippedAt = new Date().toISOString();
+    saveOrder(order);
+    if (order.telegramId) {
+      await safeSendMessage(
+        order.telegramId,
+        `📦 Your order has been dispatched\n\nOrder #${order.orderId}\n\nTracking will be added when it is available.\n\nTap below when it arrives.`,
+        { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${order.orderId}` }]] } }
+      );
+    }
+  }
+
   async function showAdminOrder(chatId, order) {
     const items = (order.items || []).map(formatOrderItem).join("\n") || "No items";
     const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
@@ -6128,6 +6210,9 @@ Choose an option below.`,
     buttons.push([{ text: "📋 Copy order", callback_data: `copyorder_${order.orderId}` }]);
     if (order.paymentStatus === "paid" && order.fulfilmentStatus !== "packed" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered") {
       buttons.push([{ text: "✅ Mark as packed", callback_data: `pack_${order.orderId}` }]);
+    }
+    if (order.fulfilmentStatus === "packed") {
+      buttons.push([{ text: "↩️ Not packed after all", callback_data: `rp_unpack:${order.orderId}:0` }]);
     }
     if (order.fulfilmentStatus === "packed" || (order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped")) {
       buttons.push([{ text: "🚚 Mark dispatched", callback_data: `disp_${order.orderId}` }]);
@@ -8147,8 +8232,8 @@ ${productLines || "No activity in the last 7 days."}`
         order.fulfilmentStatus = "packed";
         order.packedAt = new Date().toISOString();
         saveOrder(order);
-        await safeSendMessage(chatId, `✅ #${orderId} marked as packed.`);
-        return safeSendMessage(chatId, "Back to queue:", { reply_markup: { inline_keyboard: [[{ text: "⬅️ Ready to pack", callback_data: "admin_ready_pack" }]] } });
+        bot.answerCallbackQuery(q.id, { text: `#${orderId} packed` }).catch(() => {});
+        return safeSendMessage(chatId, `✅ #${orderId} packed.`, { reply_markup: { inline_keyboard: [[{ text: "🚚 Sent", callback_data: `disp_${orderId}` }, { text: "⬅️ Ready to pack", callback_data: "admin_ready_pack" }]] } });
       }
 
       if (data.startsWith("disp_")) {
@@ -8158,18 +8243,10 @@ ${productLines || "No activity in the last 7 days."}`
         if (!order || order.paymentStatus !== "paid") {
           return safeSendMessage(chatId, "Paid order not found.");
         }
-        order.fulfilmentStatus = "shipped";
-        order.shippedAt = new Date().toISOString();
-        saveOrder(order);
+        if (order.fulfilmentStatus === "shipped") return safeSendMessage(chatId, `#${orderId} was already sent.`);
         try { await bot.answerCallbackQuery(q.id, { text: "Marked dispatched" }); } catch {}
-        if (order.telegramId) {
-          await safeSendMessage(
-            order.telegramId,
-            `📦 Your order has been dispatched\n\nOrder #${orderId}\n\nTracking will be added when it is available.\n\nTap below when it arrives.`,
-            { reply_markup: { inline_keyboard: [[{ text: "✅ I've received it", callback_data: `received_${orderId}` }]] } }
-          );
-        }
-        return safeSendMessage(chatId, `✅ Order #${orderId} marked dispatched.`);
+        await dispatchOrder(order);
+        return safeSendMessage(chatId, `🚚 Order #${orderId} marked dispatched.`, { reply_markup: { inline_keyboard: [[{ text: "⬅️ Ready to pack", callback_data: "admin_ready_pack" }]] } });
       }
 
       /* REVIEW APPROVE */
@@ -8788,46 +8865,77 @@ The review has been removed.`,
         });
       }
 
+      // READY TO PACK — one message that updates in place. Each order has a
+      // quick action next to it (✅ Packed, then 🚚 Sent), and packed orders
+      // can all be dispatched together.
       if (data === "admin_ready_pack" || data.startsWith("admin_ready_pack:")) {
         if (!isAdmin(q.from?.id)) return;
-        const list = [...orders.values()]
-          .filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered" && !order.trackingNumber && !(order.cleared || []).includes("dispatch"))
-          .sort((a, b) => {
-            const dayA = getShippingDay(a)?.getTime() || 0;
-            const dayB = getShippingDay(b)?.getTime() || 0;
-            if (dayA !== dayB) return dayA - dayB;
-            return new Date(a.paidAt || a.createdAt || 0) - new Date(b.paidAt || b.createdAt || 0);
-          });
-        if (!list.length) return safeSendMessage(chatId, "📦 READY TO PACK\n\nNo paid orders waiting to be packed.", {
-          reply_markup: { inline_keyboard: [[{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]] }
-        });
-        const PAGE = 15;
-        let start = Math.max(0, Number(data.split(":")[1]) || 0);
-        if (start >= list.length) start = Math.max(0, list.length - PAGE);
-        start -= start % PAGE;
-        const shown = list.slice(start, start + PAGE);
-        const buttons = shown.map(order => {
-          const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
-          const day = getShippingDay(order);
-          const dayLabel = day ? formatShippingDay(day).split(" ")[0] : "";
-          const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-          // Order time near the start, so it still shows if the label is cut off.
-          return [{ text: `#${order.orderId} · ${formatOrderedAt(order, true)} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
-        });
-        const nav = [];
-        if (start > 0) nav.push({ text: "◀ Prev", callback_data: `admin_ready_pack:${start - PAGE}` });
-        if (start + PAGE < list.length) nav.push({ text: "Next ▶", callback_data: `admin_ready_pack:${start + PAGE}` });
-        if (nav.length) buttons.push(nav);
-        buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
-        const lines = shown.map(order => {
-          const day = getShippingDay(order);
-          const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
-          return `#${order.orderId} · ${shippingName(order)}${packed}\nOrdered ${formatOrderedAt(order)}${order.paidAt ? ` · paid ${formatOrderedAt({ createdAt: order.paidAt }, true)}` : ""}${day ? ` · ships ${formatShippingDay(day).split(" ")[0]}` : ""}`;
-        }).join("\n\n");
-        const range = list.length > PAGE ? `Showing ${start + 1}–${start + shown.length} of ${list.length}. Use Next ▶ for the newer ones.\n\n` : "";
-        return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n${range}${lines}\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
-          reply_markup: { inline_keyboard: buttons }
-        });
+        bot.answerCallbackQuery(q.id).catch(() => {});
+        const view = renderReadyToPack(data.split(":")[1]);
+        return safeSendMessage(chatId, view.text, { reply_markup: view.reply_markup });
+      }
+
+      if (data.startsWith("rp_")) {
+        if (!isAdmin(q.from?.id)) return;
+        const [action, idRaw, startRaw] = data.split(":");
+        const messageId = q.message?.message_id;
+        let toast = "";
+
+        if (action === "rp_pack") {
+          const order = orders.get(Number(idRaw));
+          if (order && order.paymentStatus === "paid" && !["packed", "shipped", "delivered"].includes(order.fulfilmentStatus)) {
+            order.fulfilmentStatus = "packed";
+            order.packedAt = new Date().toISOString();
+            saveOrder(order);
+            toast = `#${order.orderId} packed`;
+          }
+        }
+
+        if (action === "rp_unpack") {
+          const order = orders.get(Number(idRaw));
+          if (order && order.fulfilmentStatus === "packed") {
+            order.fulfilmentStatus = "not_shipped";
+            delete order.packedAt;
+            saveOrder(order);
+            toast = `#${order.orderId} back to not packed`;
+          }
+        }
+
+        if (action === "rp_disp") {
+          const order = orders.get(Number(idRaw));
+          if (order && order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped") {
+            await dispatchOrder(order);
+            toast = `#${order.orderId} sent`;
+          }
+        }
+
+        if (action === "rp_dispall_ask") {
+          const packed = readyToPackList().filter(order => order.fulfilmentStatus === "packed");
+          bot.answerCallbackQuery(q.id).catch(() => {});
+          if (!packed.length) {
+            const view = renderReadyToPack(idRaw);
+            return editOrSend(chatId, messageId, `No packed orders to send yet.\n\n${view.text}`, view.reply_markup);
+          }
+          return editOrSend(
+            chatId,
+            messageId,
+            `🚚 Send ${packed.length} packed order${packed.length === 1 ? "" : "s"}?\n\n${packed.map(order => `#${order.orderId} · ${shippingName(order)}`).join("\n")}\n\nEach customer gets a "your order has been dispatched" message.`,
+            { inline_keyboard: [
+              [{ text: `✅ Yes, send ${packed.length}`, callback_data: `rp_dispall:0:${idRaw || 0}` }],
+              [{ text: "Cancel", callback_data: `rp_view:0:${idRaw || 0}` }]
+            ] }
+          );
+        }
+
+        if (action === "rp_dispall") {
+          const packed = readyToPackList().filter(order => order.fulfilmentStatus === "packed");
+          for (const order of packed) await dispatchOrder(order);
+          toast = `${packed.length} order${packed.length === 1 ? "" : "s"} sent`;
+        }
+
+        bot.answerCallbackQuery(q.id, toast ? { text: toast } : {}).catch(() => {});
+        const view = renderReadyToPack(startRaw);
+        return editOrSend(chatId, messageId, view.text, view.reply_markup);
       }
 
       if (data === "admin_affiliates" || data.startsWith("aff_")) {
