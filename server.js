@@ -4391,13 +4391,11 @@ app.get(
    so what the customer sees is exactly what they are charged.
    ========================================================= */
 
-const NEEDS_USERNAME_TEXT = `👤 You need a Telegram username to order.
+const NEEDS_USERNAME_TEXT = `👤 When you order, please enter your Telegram @username in the shop so we can contact you about your order and add your tracking.
 
-1. In Telegram, open Settings (or tap your profile) → Username.
-2. Choose a username and save it.
-3. Close the shop and open it again with the 🛍 Open Shop button.
+Don't have one yet? In Telegram open Settings → Username, choose one and save it, then reopen the shop. It will then fill in automatically.`;
 
-Your username is then linked to your account automatically.`;
+const CONTACT_HANDLE_TEXT = "Please enter your Telegram @username so we can contact you about your order and add your tracking.";
 
 function getOrderStatusText(order) {
   const payment = {
@@ -4675,11 +4673,23 @@ app.post(
       if (buyer?.username && typedHandle && buyer.username !== typedHandle) {
         return res.status(400).json({ error: "Telegram handle does not match your account." });
       }
-      // Every order needs the customer's own Telegram @username, set in
-      // Telegram (so it can't be someone else's) and passed to the shop by
-      // Telegram itself.
+      // Telegram normally gives us the customer's @username. If their account
+      // doesn't send one, they type it in for contact and tracking. A typed
+      // handle is only used to contact them: their account (credit, orders,
+      // referrals) stays tied to their verified Telegram ID.
+      let handleTyped = false;
       if (buyer && !buyer.username) {
-        return res.status(400).json({ error: NEEDS_USERNAME_TEXT, needsUsername: true });
+        if (!typedHandle) {
+          return res.status(400).json({ error: CONTACT_HANDLE_TEXT, needsHandle: true });
+        }
+        if (!/^[a-z][a-z0-9_]{3,31}$/i.test(typedHandle)) {
+          return res.status(400).json({ error: "That doesn't look like a Telegram username. It's 5–32 letters, numbers or _, e.g. @kevbrown.", needsHandle: true });
+        }
+        const knownOwner = findUserByHandle(typedHandle);
+        if (knownOwner?.telegram_id && String(knownOwner.telegram_id) !== buyer.id) {
+          return res.status(400).json({ error: "That username belongs to a different Telegram account. Please enter your own.", needsHandle: true });
+        }
+        handleTyped = true;
       }
       const resolvedTelegram = typedHandle || buyer?.username || "";
       if (!resolvedTelegram) {
@@ -4709,6 +4719,7 @@ app.post(
         personalTenPence: priced.personalTenPence,
         personalTenGrant: priced.personalTenGrant,
         telegramUsername: "@" + resolvedTelegram,
+        telegramUsernameTyped: handleTyped,
         // Only a verified Telegram ID is trusted for credit, referrals and
         // order lookups. An unverified ID is kept for messages only.
         telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null),
@@ -4841,7 +4852,7 @@ Customer:
 ${shippingName(order)}
 
 Telegram:
-${order.telegramUsername ? order.telegramUsername : "Not supplied"}
+${order.telegramUsername ? order.telegramUsername : "Not supplied"}${order.telegramUsernameTyped ? " (typed by customer, not confirmed by Telegram)" : ""}
 ID: ${order.telegramId || "—"}
 Name: ${order.telegramName || order.customerName || "—"}
 

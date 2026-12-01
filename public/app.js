@@ -2250,12 +2250,16 @@ async function submitOrder() {
     document.getElementById("telegramHandle").readOnly = true;
     return;
   }
-  // Every order needs the customer's own Telegram @username. It has to be
-  // set in Telegram (not typed here) so nobody can use someone else's.
-  const telegramUsername = identity.username || "";
+  // Telegram normally gives us the @username. If it doesn't, the customer
+  // types it so we can contact them and add tracking.
+  let telegramUsername = identity.username || "";
   if (!telegramUsername && identity.id) {
-    setStatus(NEEDS_USERNAME_TEXT, "error");
-    return;
+    telegramUsername = typedClean;
+    if (!telegramUsername) {
+      setStatus(NEEDS_USERNAME_TEXT, "error");
+      document.getElementById("telegramHandle")?.focus();
+      return;
+    }
   }
   if (!telegramUsername) {
     setStatus("Open the shop with the 🛍 Open Shop button in the bot chat, then try again.", "error");
@@ -3407,7 +3411,7 @@ if (addressInput && !document.getElementById("phone")) {
 
 loadProducts();
 loadPersonalCredit();
-const NEEDS_USERNAME_TEXT = "You need a Telegram username to order. In Telegram open Settings → Username, choose one and save it, then close the shop and open it again with the 🛍 Open Shop button.";
+const NEEDS_USERNAME_TEXT = "Please enter your Telegram @username so we can contact you about your order and add your tracking. Don't have one? In Telegram open Settings → Username to set one.";
 
 function fillTelegram() {
   const el = document.getElementById("telegramHandle");
@@ -3415,14 +3419,18 @@ function fillTelegram() {
   const nameEl = document.getElementById("name");
   const id = getTelegramIdentity();
   if (el && id.id && !id.username) {
-    // Signed in through Telegram but no @username set yet.
-    el.value = "";
-    el.placeholder = "No Telegram username yet";
-    el.readOnly = true;
-    el.style.background = "#f4f1ea";
-    el.style.pointerEvents = "none";
+    // Telegram didn't send a username: let them type it (for contact only).
+    if (!el.dataset.typed) {
+      el.dataset.typed = "1";
+      el.value = "";
+      el.readOnly = false;
+      el.disabled = false;
+      el.style.background = "";
+      el.style.pointerEvents = "";
+      el.placeholder = "@yourusername";
+    }
     if (note) {
-      note.textContent = "⚠️ " + NEEDS_USERNAME_TEXT;
+      note.textContent = NEEDS_USERNAME_TEXT;
       note.style.color = "#a5362f";
     }
     if (nameEl && id.name && !nameEl.value) nameEl.value = id.name;
