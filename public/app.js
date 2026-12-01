@@ -2250,9 +2250,15 @@ async function submitOrder() {
     document.getElementById("telegramHandle").readOnly = true;
     return;
   }
+  // Every order needs the customer's own Telegram @username. It has to be
+  // set in Telegram (not typed here) so nobody can use someone else's.
   const telegramUsername = identity.username || "";
+  if (!telegramUsername && identity.id) {
+    setStatus(NEEDS_USERNAME_TEXT, "error");
+    return;
+  }
   if (!telegramUsername) {
-    setStatus("Open the shop from the Telegram bot so your account is locked.", "error");
+    setStatus("Open the shop with the 🛍 Open Shop button in the bot chat, then try again.", "error");
     return;
   }
 
@@ -3401,11 +3407,27 @@ if (addressInput && !document.getElementById("phone")) {
 
 loadProducts();
 loadPersonalCredit();
+const NEEDS_USERNAME_TEXT = "You need a Telegram username to order. In Telegram open Settings → Username, choose one and save it, then close the shop and open it again with the 🛍 Open Shop button.";
+
 function fillTelegram() {
   const el = document.getElementById("telegramHandle");
   const note = document.getElementById("telegramNote");
   const nameEl = document.getElementById("name");
   const id = getTelegramIdentity();
+  if (el && id.id && !id.username) {
+    // Signed in through Telegram but no @username set yet.
+    el.value = "";
+    el.placeholder = "No Telegram username yet";
+    el.readOnly = true;
+    el.style.background = "#f4f1ea";
+    el.style.pointerEvents = "none";
+    if (note) {
+      note.textContent = "⚠️ " + NEEDS_USERNAME_TEXT;
+      note.style.color = "#a5362f";
+    }
+    if (nameEl && id.name && !nameEl.value) nameEl.value = id.name;
+    return;
+  }
   if (el && id.display) {
     el.value = id.display;
     el.readOnly = true;

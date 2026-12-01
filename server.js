@@ -4391,6 +4391,14 @@ app.get(
    so what the customer sees is exactly what they are charged.
    ========================================================= */
 
+const NEEDS_USERNAME_TEXT = `👤 You need a Telegram username to order.
+
+1. In Telegram, open Settings (or tap your profile) → Username.
+2. Choose a username and save it.
+3. Close the shop and open it again with the 🛍 Open Shop button.
+
+Your username is then linked to your account automatically.`;
+
 function getOrderStatusText(order) {
   const payment = {
     awaiting_payment: "⏳ Awaiting payment",
@@ -4667,9 +4675,15 @@ app.post(
       if (buyer?.username && typedHandle && buyer.username !== typedHandle) {
         return res.status(400).json({ error: "Telegram handle does not match your account." });
       }
+      // Every order needs the customer's own Telegram @username, set in
+      // Telegram (so it can't be someone else's) and passed to the shop by
+      // Telegram itself.
+      if (buyer && !buyer.username) {
+        return res.status(400).json({ error: NEEDS_USERNAME_TEXT, needsUsername: true });
+      }
       const resolvedTelegram = typedHandle || buyer?.username || "";
       if (!resolvedTelegram) {
-        return res.status(400).json({ error: "Telegram username is required to place an order." });
+        return res.status(400).json({ error: "Open the shop with the 🛍 Open Shop button in the bot chat, then try again." });
       }
 
       // Everything below up to saveOrder() is synchronous on purpose: no other
@@ -6707,6 +6721,10 @@ Open the shop, check what is on promotion, and see when stock has been added. If
           }
         }
       );
+
+      if (!msg.from?.username && !isAdmin(msg.from?.id)) {
+        await safeSendMessage(msg.chat.id, NEEDS_USERNAME_TEXT);
+      }
     }
   );
 
