@@ -2873,6 +2873,48 @@ if (getMetaValue("storewidePromo:discountPercent") === null) {
 // One-off repair: switch back on promotions that were paused automatically
 // by the "One buyer only" setting after a sale. Promotions paused by hand
 // are left alone (they have no usedByOrderId).
+// One-off: Memantine 5mg (#242) and 10mg (#248) become one product,
+// #242 Memantine 10mg at £6, with 30 strips on the shelf. Orders that
+// haven't gone out yet are switched to it so packing slips say 10mg.
+if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
+  const KEEP = 242, DROP = 248, ON_SHELF = 30;
+  const notSentYet = order => ["awaiting_payment", "payment_submitted", "paid"].includes(order.paymentStatus) &&
+    !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+  let switched = 0;
+  for (const order of orders.values()) {
+    if (!notSentYet(order)) continue;
+    let changed = false;
+    for (const item of order.items || []) {
+      if (Number(item.id) === KEEP || Number(item.id) === DROP) {
+        item.id = KEEP;
+        item.name = "Memantine";
+        item.subtitle = "10mg • 10 tablets per strip";
+        changed = true;
+      }
+    }
+    if (changed) { saveOrder(order); switched += 1; }
+  }
+  // Strips already set aside for paid orders that haven't gone out come
+  // off the shelf count, as for every product.
+  const setAside = [...orders.values()]
+    .filter(order => order.paymentStatus === "paid" && order.stockDeducted && notSentYet(order))
+    .flatMap(order => order.items || [])
+    .filter(item => Number(item.id) === KEEP)
+    .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+  setInventoryStmt.run(KEEP, Math.max(0, ON_SHELF - setAside));
+  db.prepare("DELETE FROM inventory WHERE product_id = ?").run(DROP);
+  promotionsApi.clearPriceOverride(KEEP);
+  promotionsApi.clearPriceOverride(DROP);
+  const keep = productsById.get(KEEP);
+  if (keep) Object.assign(keep, { subtitle: "10mg • 10 tablets per strip", pricePence: 600, purchasable: true });
+  const dropIndex = products.findIndex(product => Number(product.id) === DROP);
+  if (dropIndex !== -1) products.splice(dropIndex, 1);
+  productsById.delete(DROP);
+  try { saveProductsFile(); } catch {}
+  console.log(`Memantine: merged into #${KEEP} 10mg £6, stock ${Math.max(0, ON_SHELF - setAside)} (${setAside} set aside for unsent paid orders), ${switched} order(s) switched`);
+  setMetaValue("fix:memantine_10mg_v1", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {

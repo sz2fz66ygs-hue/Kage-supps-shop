@@ -1586,22 +1586,11 @@
   {
     "id": 242,
     "name": "Memantine",
-    "subtitle": "5mg • 10 tablets per strip",
-    "category": "Pharma",
-    "section": "Neurology & Wakefulness",
-    "pricePence": 300,
-    "stock": 10,
-    "unit": "items",
-    "purchasable": true
-  },
-  {
-    "id": 248,
-    "name": "Memantine",
     "subtitle": "10mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Neurology & Wakefulness",
     "pricePence": 600,
-    "stock": 20,
+    "stock": 30,
     "unit": "items",
     "purchasable": true
   },
