@@ -6119,11 +6119,18 @@ Choose an option below.`,
     return safeSendMessage(chatId, "Actions", { reply_markup: { inline_keyboard: buttons } });
   }
 
+  // Shows 20 orders per page; pageKey + ":" + offset is the callback for
+  // the Prev / Next buttons, so every order can be reached.
   async function showOrderList(
     chatId,
     title,
-    list
+    list,
+    pageKey = null,
+    offset = 0
   ) {
+    const PAGE = 20;
+    offset = Math.max(0, Math.min(Number(offset) || 0, Math.max(0, list.length - 1)));
+    offset = offset - (offset % PAGE);
     if (!list.length) {
       return safeSendMessage(
         chatId,
@@ -6154,21 +6161,28 @@ Choose an option below.`,
           : "";
     const buttons =
       list
-        .slice(0, 20)
+        .slice(offset, offset + PAGE)
         .map(order => [
           {
-            text: `#${order.orderId} • ${order.customerName} • ${money(order.totalPence)}`,
+            text: `#${order.orderId} • ${formatOrderedAt(order, true)} • ${shippingName(order)} • ${money(order.totalPence)}`,
             callback_data: `admin_order_${order.orderId}`
           },
           ...(clearKey ? [{ text: "Clear", callback_data: `clr_${clearKey}_${order.orderId}` }] : [])
         ]);
 
+    const nav = [];
+    if (pageKey && offset > 0) nav.push({ text: "◀ Prev", callback_data: `${pageKey}:${offset - PAGE}` });
+    if (pageKey && offset + PAGE < list.length) nav.push({ text: "Next ▶", callback_data: `${pageKey}:${offset + PAGE}` });
+    if (nav.length) buttons.push(nav);
     if (clearKey) buttons.push([{ text: "🧹 Clear all", callback_data: `clrall_${clearKey}` }]);
     buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
+    const range = list.length > PAGE
+      ? `Showing ${offset + 1}–${Math.min(offset + PAGE, list.length)} of ${list.length}${pageKey ? ". Use Next ▶ for more." : "."}\n\n`
+      : "";
 
     return safeSendMessage(
       chatId,
-      `${title}\n\nTap an order to manage it.`,
+      `${title}\n\n${range}Tap an order to manage it.`,
       {
         reply_markup: {
           inline_keyboard:
@@ -8380,10 +8394,7 @@ The review has been removed.`,
 
       /* RECENT ORDERS */
 
-      if (
-        data ===
-        "admin_recent_orders"
-      ) {
+      if (data === "admin_recent_orders" || data.startsWith("admin_recent_orders:")) {
         if (
           !isAdmin(
             q.from?.id
@@ -8395,7 +8406,9 @@ The review has been removed.`,
         return showOrderList(
           chatId,
           "📦 RECENT ORDERS",
-          getRecentOrders(30)
+          getRecentOrders(200),
+          "admin_recent_orders",
+          data.split(":")[1]
         );
       }
 
@@ -8425,10 +8438,7 @@ The review has been removed.`,
 
       /* PAYMENTS */
 
-      if (
-        data ===
-        "admin_payments"
-      ) {
+      if (data === "admin_payments" || data.startsWith("admin_payments:")) {
         if (
           !isAdmin(
             q.from?.id
@@ -8447,7 +8457,9 @@ The review has been removed.`,
         return showOrderList(
           chatId,
           `⏳ AWAITING PAYMENT (${list.length})`,
-          list
+          list,
+          "admin_payments",
+          data.split(":")[1]
         );
       }
 
@@ -8759,7 +8771,7 @@ The review has been removed.`,
         });
       }
 
-      if (data === "admin_ready_pack") {
+      if (data === "admin_ready_pack" || data.startsWith("admin_ready_pack:")) {
         if (!isAdmin(q.from?.id)) return;
         const list = [...orders.values()]
           .filter(order => order.paymentStatus === "paid" && order.fulfilmentStatus !== "shipped" && order.fulfilmentStatus !== "delivered" && !order.trackingNumber && !(order.cleared || []).includes("dispatch"))
@@ -8772,7 +8784,11 @@ The review has been removed.`,
         if (!list.length) return safeSendMessage(chatId, "📦 READY TO PACK\n\nNo paid orders waiting to be packed.", {
           reply_markup: { inline_keyboard: [[{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]] }
         });
-        const shown = list.slice(0, 15);
+        const PAGE = 15;
+        let start = Math.max(0, Number(data.split(":")[1]) || 0);
+        if (start >= list.length) start = Math.max(0, list.length - PAGE);
+        start -= start % PAGE;
+        const shown = list.slice(start, start + PAGE);
         const buttons = shown.map(order => {
           const units = (order.items || []).reduce((sum, item) => sum + Number(item.quantity || 0), 0);
           const day = getShippingDay(order);
@@ -8781,14 +8797,18 @@ The review has been removed.`,
           // Order time near the start, so it still shows if the label is cut off.
           return [{ text: `#${order.orderId} · ${formatOrderedAt(order, true)} · ${shippingName(order)} · ${units}u · ${dayLabel}${packed}`, callback_data: `admin_order_${order.orderId}` }];
         });
+        const nav = [];
+        if (start > 0) nav.push({ text: "◀ Prev", callback_data: `admin_ready_pack:${start - PAGE}` });
+        if (start + PAGE < list.length) nav.push({ text: "Next ▶", callback_data: `admin_ready_pack:${start + PAGE}` });
+        if (nav.length) buttons.push(nav);
         buttons.push([{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]);
         const lines = shown.map(order => {
           const day = getShippingDay(order);
           const packed = order.fulfilmentStatus === "packed" ? " ✅" : "";
           return `#${order.orderId} · ${shippingName(order)}${packed}\nOrdered ${formatOrderedAt(order)}${order.paidAt ? ` · paid ${formatOrderedAt({ createdAt: order.paidAt }, true)}` : ""}${day ? ` · ships ${formatShippingDay(day).split(" ")[0]}` : ""}`;
         }).join("\n\n");
-        const more = list.length > shown.length ? `\n\n+ ${list.length - shown.length} more` : "";
-        return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n${lines}${more}\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
+        const range = list.length > PAGE ? `Showing ${start + 1}–${start + shown.length} of ${list.length}. Use Next ▶ for the newer ones.\n\n` : "";
+        return safeSendMessage(chatId, `📦 READY TO PACK (${list.length})\n\n${range}${lines}\n\n✅ = packed. Sorted by next dispatch, then oldest.`, {
           reply_markup: { inline_keyboard: buttons }
         });
       }
@@ -8840,12 +8860,12 @@ The review has been removed.`,
         });
       }
 
-      if (data === "admin_cancelled_orders") {
+      if (data === "admin_cancelled_orders" || data.startsWith("admin_cancelled_orders:")) {
         if (!isAdmin(q.from?.id)) return;
         const list = [...orders.values()]
           .filter(order => order.paymentStatus === "cancelled" && !(order.cleared || []).includes("cancelled"))
           .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-        return showOrderList(chatId, `❌ CANCELLED (${list.length})`, list);
+        return showOrderList(chatId, `❌ CANCELLED (${list.length})`, list, "admin_cancelled_orders", data.split(":")[1]);
       }
 
       if (data.startsWith("clrall_")) {
@@ -8876,20 +8896,20 @@ The review has been removed.`,
         return safeSendMessage(chatId, `✅ #${order.orderId} cleared from ${key}.`);
       }
 
-      if (data === "admin_paid_orders") {
+      if (data === "admin_paid_orders" || data.startsWith("admin_paid_orders:")) {
         if (!isAdmin(q.from?.id)) return;
         const list = [...orders.values()]
           .filter(order => order.paymentStatus === "paid" && !(order.cleared || []).includes("paid"))
           .sort((a, b) => new Date(b.paidAt || b.createdAt || 0) - new Date(a.paidAt || a.createdAt || 0));
-        return showOrderList(chatId, `✅ PAID (${list.length})`, list);
+        return showOrderList(chatId, `✅ PAID (${list.length})`, list, "admin_paid_orders", data.split(":")[1]);
       }
 
-      if (data === "admin_shipped_orders") {
+      if (data === "admin_shipped_orders" || data.startsWith("admin_shipped_orders:")) {
         if (!isAdmin(q.from?.id)) return;
         const list = [...orders.values()]
           .filter(order => order.fulfilmentStatus === "shipped" || order.trackingNumber)
           .sort((a, b) => new Date(b.createdAt || 0) - new Date(a.createdAt || 0));
-        return showOrderList(chatId, `🚚 SHIPPED (${list.length})`, list);
+        return showOrderList(chatId, `🚚 SHIPPED (${list.length})`, list, "admin_shipped_orders", data.split(":")[1]);
       }
 
       if (data === "admin_shipping_stages") {
