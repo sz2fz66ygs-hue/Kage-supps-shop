@@ -3632,8 +3632,9 @@ async function loadMyOrders() {
     }
     el.innerHTML = list.map(o =>
       `<div style="padding:8px 0;border-bottom:1px solid #eee">
-        <strong>#${escapeHtml(o.orderId)}</strong> · £${(o.totalPence/100).toFixed(2)} · ${escapeHtml(o.paymentStatus)}
+        <strong>#${escapeHtml(o.orderId)}</strong> · £${(o.totalPence/100).toFixed(2)} · ${escapeHtml(o.trackingNumber ? "dispatched" : o.fulfilmentStatus === "shipped" ? "dispatched" : o.paymentStatus)}
         <div class="muted" style="font-size:13px">${escapeHtml((o.items||[]).join(", "))}</div>
+        ${o.trackingNumber ? `<div style="font-size:13px;margin-top:4px">🚚 Tracking: <strong>${escapeHtml(o.trackingNumber)}</strong>${o.trackingLink ? ` · <a href="${escapeHtml(o.trackingLink)}" target="_blank" rel="noopener">Track it</a>` : ""}</div>` : ""}
         ${o.address ? `<div class="muted" style="font-size:12px;margin-top:4px">${escapeHtml(o.address.replace(/\n/g, ", "))}</div>` : ""}
       </div>`
     ).join("");
