@@ -449,6 +449,12 @@ const STOCK_RESERVATION_MS = STOCK_RESERVATION_MINUTES * 60 * 1000;
    AFFILIATE CODES
    ========================================================= */
 
+// Referral / affiliate codes are switched off. Nobody can use one at
+// checkout, and no code is reseeded on start. The list below is kept only so
+// the affiliates' earnings (money already owed to them) can still be viewed
+// and paid out. Set to true to bring the codes back.
+const REFERRAL_CODES_ENABLED = false;
+
 const AFFILIATE_DISCOUNT_PERCENT = 7.5;
 const AFFILIATE_COMMISSION_PERCENT = 5;
 
@@ -835,10 +841,79 @@ let products = [];
 const PRODUCTS_FILE = path.join(DATA_DIR, "products.json");
 const BUNDLED_PRODUCTS = path.join(__dirname, "public", "products.json");
 
+/**
+ * Every product description follows the same pattern, however it was typed
+ * (bot, /manage panel or products.json):
+ *   tablets   "10mg • 10 tablets per strip"   (or "per tub")
+ *   capsules  "20mg per capsule • 30 capsules per pouch"
+ *   peptides  "10mg vial"
+ *   oils      "250mg/ml • 10ml vial"
+ * Units are joined to the number in lower case ("10 MG" → "10mg"), parts are
+ * separated by " • ", the pack size goes last, and a tablet strength in grams
+ * is written in mg ("1g" → "1000mg").
+ */
+function tidySubtitle(raw, category = "") {
+  let s = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  s = s.replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
+    .replace(/[µμ]g\b/gi, "mcg")
+    .replace(/(^|[^\d.])\.(\d)/g, (_, before, digit) => `${before}0.${digit}`)
+    .replace(/(\d+(?:\.\d+)?)\s*(mcg|mg|ml|g)\b/gi, (_, n, unit) => n + unit.toLowerCase())
+    .replace(/(\d+(?:\.\d+)?)\s*iu\b/gi, "$1 IU")
+    .replace(/(\d+(?:\.\d+)?)\s+%/g, "$1%")
+    // "0.5mg 10 tablets" → "0.5mg • 10 tablets"
+    .replace(/(\d(?:mcg|mg|g|%))\s+(?=\d+\s*(?:tabs?|tablets?|pills?|caps?|capsules?)\b)/gi, "$1 • ")
+    // "10mg x 10" / "10mg x10" → "10mg • x10"
+    .replace(/(\d(?:mcg|mg|g|%)?)\s+x\s*(\d+)\b(?!\s*(?:mcg|mg|ml|g)\b)/gi, "$1 • x$2")
+    .replace(/\s*(?:[•·|;]|,(?!\d)|\s[-–]\s)\s*/g, " • ");
+
+  const tabletsIn = { tub: "tub", pot: "tub", bottle: "tub", jar: "tub" };
+  let parts = s.split(" • ").map(part => part.trim()).filter(Boolean).map(part => {
+    let m;
+    if ((m = part.match(/^(?:x\s*(\d+)|(\d+)\s*x)$/i))) return `${m[1] || m[2]} tablets per strip`;
+    if ((m = part.match(/^(?:strips?|blisters?)\s+of\s+(\d+)(?:\s*(?:tabs?|tablets?|pills?))?$/i))) return `${m[1]} tablets per strip`;
+    if ((m = part.match(/^(\d+)\s*(?:tabs?|tablets?|pills?)(?:\s*(?:per|\/|a|in each|each|in a)?\s*(strip|blister|tub|pot|bottle|jar))?$/i))) {
+      return `${m[1]} tablets per ${tabletsIn[String(m[2] || "").toLowerCase()] || "strip"}`;
+    }
+    if ((m = part.match(/^(\d+)\s*(?:per|\/|a)\s*(strip|blister|tub|pot|bottle|jar)$/i))) {
+      return `${m[1]} tablets per ${tabletsIn[m[2].toLowerCase()] || "strip"}`;
+    }
+    if ((m = part.match(/^(\d+)\s*(?:caps?|capsules?)(?:\s*(?:per|\/|a|in each|each|in a)?\s*(pouch|bag|tub|pot|bottle|jar))?$/i))) {
+      return `${m[1]} capsules per ${m[2] ? (m[2].toLowerCase() === "bag" ? "pouch" : tabletsIn[m[2].toLowerCase()] || m[2].toLowerCase()) : "pouch"}`;
+    }
+    return part;
+  });
+
+  const isPack = part => /^\d+ (?:tablets|capsules) per /.test(part);
+  if (parts.some(isPack)) {
+    // Tablet strengths in mg: "1g" → "1000mg".
+    parts = parts.map(part => {
+      const g = part.match(/^(\d+(?:\.\d+)?)g$/);
+      return g ? `${+(Number(g[1]) * 1000).toFixed(3)}mg` : part;
+    });
+  }
+  // Peptide vials: "10mg" or "10mg • vial" → "10mg vial".
+  if (String(category).toLowerCase() === "peps") {
+    const vialIndex = parts.findIndex(part => /^vials?$/i.test(part));
+    if (vialIndex !== -1) parts.splice(vialIndex, 1);
+    if (parts.length === 1 && /^\d+(?:\.\d+)?(?:mcg|mg|ml)$/.test(parts[0])) parts[0] += " vial";
+  }
+  parts = [...new Set(parts)];
+  return [...parts.filter(part => !isPack(part)), ...parts.filter(isPack)].join(" • ");
+}
+
+function tidyProduct(product) {
+  if (!product) return product;
+  if (typeof product.name === "string") product.name = product.name.replace(/\s+/g, " ").trim();
+  if (product.subtitle !== undefined) product.subtitle = tidySubtitle(product.subtitle, product.category);
+  return product;
+}
+
 function saveProductsFile() {
   // Saved catalogue lives in DATA_DIR so admin edits survive restarts and
   // redeploys (when DATA_DIR is a persistent disk). The bundled
   // public/products.json is left untouched so the deploy stays read-only.
+  products.forEach(tidyProduct);
   const clean = products.map(({ priceOverridden, cataloguePricePence, ...item }) => {
     const live = getInventoryStmt.get(Number(item.id));
     return live ? { ...item, stock: Number(live.stock) } : item;
@@ -948,6 +1023,7 @@ function loadCatalogue() {
 
 try {
   products = loadCatalogue();
+  products.forEach(tidyProduct);
 } catch (err) {
   console.error("PRODUCT LOAD ERROR:", err);
   process.exit(1);
@@ -2843,7 +2919,7 @@ for (const affiliate of affiliateCodes) {
       referralOwner: affiliate.owner,
       commissionPercent: AFFILIATE_COMMISSION_PERCENT,
       cashOnly: true,
-      active: true,
+      active: REFERRAL_CODES_ENABLED,
       protected: true
     }
   );
@@ -2872,6 +2948,17 @@ for (const affiliate of affiliateCodes) {
       affiliate.code,
       existing
     );
+  }
+}
+
+// With referral codes switched off, every referral code in the database
+// (including ones not in the list above) is turned off too.
+if (!REFERRAL_CODES_ENABLED) {
+  for (const [code, record] of discountCodes) {
+    if (record && record.active !== false) {
+      record.active = false;
+      saveDiscountCode(code, record);
+    }
   }
 }
 
@@ -4343,6 +4430,7 @@ app.get(
       discountCodes.get(code);
 
     if (
+      !REFERRAL_CODES_ENABLED ||
       !record ||
       record.active === false
     ) {
@@ -4637,9 +4725,9 @@ function priceBasket(body, buyer) {
   // ---- Affiliate code -------------------------------------------------
   const submittedCode = body?.discountCode ? normaliseCode(body.discountCode) : "";
   const affiliateRecord = submittedCode ? discountCodes.get(submittedCode) : null;
-  const validAffiliate = affiliateRecord && affiliateRecord.active !== false ? affiliateRecord : null;
+  const validAffiliate = REFERRAL_CODES_ENABLED && affiliateRecord && affiliateRecord.active !== false ? affiliateRecord : null;
   if (submittedCode && !validAffiliate) {
-    return { error: "That affiliate code isn't valid.", status: 400 };
+    return { error: "That code isn't valid.", status: 400 };
   }
   if (validAffiliate) {
     const ownerHandle = normaliseUsername(validAffiliate.referralOwner);

@@ -664,7 +664,21 @@ function compareProducts(a, b) {
   }
   const rank = compoundRank(a.name) - compoundRank(b.name);
   if (rank) return rank;
-  return String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true });
+  return String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }) ||
+    compareStrength(a, b);
+}
+
+// Sizes of the same product are listed smallest strength first
+// (0.25mg before 0.5mg, 15mg vial before 60mg vial).
+function compareStrength(a, b) {
+  const strength = product => {
+    const match = String(product.subtitle || "").match(/(\d+(?:\.\d+)?)\s*(mcg|mg|g)?/i);
+    if (!match) return Infinity;
+    const unit = String(match[2] || "mg").toLowerCase();
+    return Number(match[1]) * (unit === "mcg" ? 0.001 : unit === "g" ? 1000 : 1);
+  };
+  return (strength(a) - strength(b)) ||
+    String(a.subtitle || "").localeCompare(String(b.subtitle || ""), undefined, { numeric: true });
 }
 
 function renderProducts() {

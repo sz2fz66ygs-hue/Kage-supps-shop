@@ -76,8 +76,27 @@ Each entry needs:
 `category` / `section` must match one of the pairs defined in
 `public/app.js` (`categories` / `sectionOrder`).
 
+Descriptions (`subtitle`) are tidied automatically into one pattern,
+however they are typed (bot, /manage or this file):
+
+- tablets: `10mg • 10 tablets per strip` (or `per tub`)
+- capsules: `20mg per capsule • 30 capsules per pouch`
+- peptides: `10mg vial`
+- oils: `250mg/ml • 10ml vial`
+
+So `10 MG x 10` becomes `10mg • 10 tablets per strip`, and `1g` tablets
+become `1000mg`. Sizes of the same product are listed smallest first.
+
 
 ## Discount codes & referrals
+
+**Referral / affiliate codes are switched off** (`REFERRAL_CODES_ENABLED =
+false` near the top of `server.js`). Every referral code (Y8, TWARD, CHODE10,
+DOMINATE, STEVIEWONDER, KITTYSJ10, DABBLE, JAM97 and any others in the
+database) is turned off on start and refused at checkout. Earnings already
+owed to affiliates are kept, so they can still be viewed and paid out. Promo
+codes (e.g. `WEEKEND10`) and store credit codes still work. Set the flag to
+`true` to bring referral codes back. The notes below describe how they worked.
 
 There's no self-serve referral code generation anymore — codes come from two
 places:
