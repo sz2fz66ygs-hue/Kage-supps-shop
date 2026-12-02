@@ -2933,6 +2933,83 @@ if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
   setMetaValue("fix:memantine_10mg_v1", "done");
 }
 
+// One-off: stock delivery of 2 Dec 2026 (stock_items.csv).
+// - `add` goes on top of whatever is live now (nothing sold is lost).
+// - Glutathione 600mg is set to 30 in total: the 30 vials on the shelf,
+//   less any already set aside for paid orders that haven't gone out.
+// - New products get the next free id, unless one with the same name and
+//   subtitle already exists, in which case stock is added to that one.
+// Runs once; public/products.json stock numbers are deliberately left as they
+// were so the deploy doesn't add the same delivery a second time.
+if (getMetaValue("fix:stock_delivery_2026_12_02") !== "done") {
+  const report = [];
+  const live = id => Number(getInventoryStmt.get(Number(id))?.stock || 0);
+  const applyUpdate = (id, { add = 0, setTotal = null, fields = {}, priceChanged = false }) => {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id} not found, skipped`); return; }
+    const before = live(id);
+    const after = setTotal !== null ? Math.max(0, setTotal) : before + add;
+    setInventoryStmt.run(Number(id), after);
+    product.stock = after;
+    Object.assign(product, fields);
+    if (after > 0) product.purchasable = true;
+    if (priceChanged) promotionsApi.clearPriceOverride(Number(id));
+    report.push(`#${id} ${product.name} ${product.subtitle || ""}: ${before} → ${after}`);
+  };
+
+  applyUpdate(212, { add: 30 });                                      // Oral Minoxidil 5mg
+  applyUpdate(188, { add: 30 });                                      // Melatonin 60mg
+  applyUpdate(170, { add: 14, fields: { subtitle: "500mg • 20 tablets per strip" } }); // Metformin 500mg
+  applyUpdate(189, { add: 30 });                                      // Melatonin 10mg
+  applyUpdate(233, { add: 25 });                                      // Ketotifen 1mg
+  applyUpdate(203, { add: 10, fields: { pricePence: 400 }, priceChanged: true }); // Accutane 10mg £4
+  applyUpdate(147, { add: 10 });                                      // Glutathione 1500mg
+  applyUpdate(149, { add: 10 });                                      // Cagri 10mg
+
+  // Glutathione 600mg: 30 vials in total.
+  {
+    const ID = 146, ON_SHELF = 30;
+    const notSentYet = order => !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+    const setAside = [...orders.values()]
+      .filter(order => order.paymentStatus === "paid" && order.stockDeducted && notSentYet(order))
+      .flatMap(order => order.items || [])
+      .filter(item => Number(item.id) === ID)
+      .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+    applyUpdate(ID, { setTotal: ON_SHELF - setAside });
+    if (setAside) report.push(`(${setAside} Glutathione 600mg set aside for paid orders not yet sent)`);
+  }
+
+  // New products.
+  const newProducts = [
+    { name: "Memantine", subtitle: "5mg • 10 tablets per strip", category: "Pharma", section: "Neurology & Wakefulness", pricePence: 400, stock: 30 },
+    { name: "Accutane", subtitle: "20mg • 10 tablets per strip", category: "Pharma", section: "Hair & Skin", pricePence: 600, stock: 10 },
+    { name: "L-Carnitine", subtitle: "600mg vial", category: "Peps", section: "Metabolic Research", pricePence: 1500, stock: 20 }
+  ];
+  for (const entry of newProducts) {
+    const existing = products.find(product =>
+      String(product.name).toLowerCase() === entry.name.toLowerCase() &&
+      String(product.subtitle || "").toLowerCase() === entry.subtitle.toLowerCase());
+    if (existing) {
+      applyUpdate(existing.id, { add: entry.stock, fields: { pricePence: entry.pricePence }, priceChanged: true });
+      continue;
+    }
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, ...entry, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, entry.stock);
+    report.push(`Added #${id} ${entry.name} ${entry.subtitle} £${(entry.pricePence / 100).toFixed(2)}, stock ${entry.stock}`);
+  }
+
+  try { saveProductsFile(); } catch {}
+  console.log(`Stock delivery 2 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:stock_delivery_2026_12_02", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {

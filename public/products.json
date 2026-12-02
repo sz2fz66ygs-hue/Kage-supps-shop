@@ -783,7 +783,7 @@
   {
     "id": 170,
     "name": "Metformin",
-    "subtitle": "500mg • 10 tablets per strip",
+    "subtitle": "500mg • 20 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 300,
@@ -987,7 +987,7 @@
     "pricePence": 500,
     "stock": 0,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 189,
@@ -1149,10 +1149,10 @@
     "subtitle": "10mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 300,
+    "pricePence": 400,
     "stock": 0,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 204,
@@ -1251,7 +1251,7 @@
     "pricePence": 300,
     "stock": 0,
     "unit": "items",
-    "purchasable": false
+    "purchasable": true
   },
   {
     "id": 247,
