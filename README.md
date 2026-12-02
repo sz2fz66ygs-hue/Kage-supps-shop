@@ -76,8 +76,6 @@ Each entry needs:
 `category` / `section` must match one of the pairs defined in
 `public/app.js` (`categories` / `sectionOrder`).
 
-Anything sold must be legal to sell without a prescription in your
-jurisdiction.
 
 ## Discount codes & referrals
 
