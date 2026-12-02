@@ -3097,6 +3097,37 @@ if (getMetaValue("fix:stock_delivery_2026_12_02") !== "done") {
   setMetaValue("fix:stock_delivery_2026_12_02", "done");
 }
 
+// One-off: Pharma price review of 2 Dec 2026 (agreed strength by strength).
+// Any price override set in the admin for these products is cleared so the
+// new price is the one customers see.
+if (getMetaValue("fix:pharma_prices_2026_12_02") !== "done") {
+  const NEW_PRICES = {
+    238: 400, 177: 600,            // Cabergoline 0.25mg / 0.5mg
+    239: 400, 168: 600,            // Empagliflozin 10mg / 25mg
+    240: 400, 173: 600,            // Yohimbine 5mg / 10mg
+    161: 400, 241: 600,            // Rosuvastatin 10mg / 40mg
+    189: 300, 190: 400, 188: 600,  // Melatonin 10mg / 20mg / 60mg
+    247: 300, 212: 400, 243: 600,  // Oral Minoxidil 2.5mg / 5mg / 10mg
+    207: 500, 208: 600, 206: 700,  // Isotretinoin cream 0.025% / 0.05% / 0.1%
+    194: 400, 195: 700,            // Armodafinil 150mg / 250mg
+    163: 400, 249: 600,            // Eplerenone 25mg / 50mg
+    169: 400, 250: 600,            // Imeglimin 500mg / 1000mg
+    187: 1800, 186: 2300           // Lemborexant 5mg / 10mg
+  };
+  const report = [];
+  for (const [id, pricePence] of Object.entries(NEW_PRICES)) {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id} not found, skipped`); continue; }
+    const before = Number(promotionsApi.getPriceOverride(Number(id)) ?? product.pricePence);
+    product.pricePence = pricePence;
+    promotionsApi.clearPriceOverride(Number(id));
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: £${(before / 100).toFixed(2)} → £${(pricePence / 100).toFixed(2)}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma prices 2 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_prices_2026_12_02", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {

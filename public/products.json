@@ -665,7 +665,7 @@
     "subtitle": "10mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Cardiovascular",
-    "pricePence": 500,
+    "pricePence": 400,
     "stock": 17,
     "unit": "items",
     "purchasable": true
@@ -687,7 +687,7 @@
     "subtitle": "25mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Cardiovascular",
-    "pricePence": 500,
+    "pricePence": 400,
     "stock": 10,
     "unit": "items",
     "purchasable": true
@@ -753,7 +753,7 @@
     "subtitle": "25mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
-    "pricePence": 400,
+    "pricePence": 600,
     "stock": 19,
     "unit": "items",
     "purchasable": true
@@ -764,7 +764,7 @@
     "subtitle": "500mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
-    "pricePence": 500,
+    "pricePence": 400,
     "stock": 20,
     "unit": "items",
     "purchasable": true
@@ -819,7 +819,7 @@
     "subtitle": "10mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
-    "pricePence": 500,
+    "pricePence": 600,
     "stock": 0,
     "unit": "items",
     "purchasable": false
@@ -863,7 +863,7 @@
     "subtitle": "0.5mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hormones & Related",
-    "pricePence": 500,
+    "pricePence": 600,
     "stock": 18,
     "unit": "items",
     "purchasable": true
@@ -962,7 +962,7 @@
     "subtitle": "10mg • 14 tablets per strip",
     "category": "Pharma",
     "section": "Sleep",
-    "pricePence": 2000,
+    "pricePence": 2300,
     "stock": 2,
     "unit": "items",
     "purchasable": true
@@ -973,7 +973,7 @@
     "subtitle": "5mg • 14 tablets per strip",
     "category": "Pharma",
     "section": "Sleep",
-    "pricePence": 1500,
+    "pricePence": 1800,
     "stock": 4,
     "unit": "items",
     "purchasable": true
@@ -984,7 +984,7 @@
     "subtitle": "60mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Sleep",
-    "pricePence": 500,
+    "pricePence": 600,
     "stock": 0,
     "unit": "items",
     "purchasable": true
@@ -1006,7 +1006,7 @@
     "subtitle": "20mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Sleep",
-    "pricePence": 300,
+    "pricePence": 400,
     "stock": 0,
     "unit": "items",
     "purchasable": false
@@ -1061,7 +1061,7 @@
     "subtitle": "250mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Neurology & Wakefulness",
-    "pricePence": 500,
+    "pricePence": 700,
     "stock": 30,
     "unit": "items",
     "purchasable": true
@@ -1182,7 +1182,7 @@
     "subtitle": "0.1%",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 500,
+    "pricePence": 700,
     "stock": 17,
     "unit": "items",
     "purchasable": true
@@ -1204,7 +1204,7 @@
     "subtitle": "0.05%",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 500,
+    "pricePence": 600,
     "stock": 5,
     "unit": "items",
     "purchasable": true
@@ -1248,7 +1248,7 @@
     "subtitle": "5mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 300,
+    "pricePence": 400,
     "stock": 0,
     "unit": "items",
     "purchasable": true
@@ -1259,7 +1259,7 @@
     "subtitle": "2.5mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 600,
+    "pricePence": 300,
     "stock": 30,
     "unit": "items",
     "purchasable": true
@@ -1545,7 +1545,7 @@
     "subtitle": "0.25mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hormones & Related",
-    "pricePence": 500,
+    "pricePence": 400,
     "stock": 13,
     "unit": "items",
     "purchasable": true
@@ -1567,7 +1567,7 @@
     "subtitle": "5mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Metabolic",
-    "pricePence": 500,
+    "pricePence": 400,
     "stock": 30,
     "unit": "items",
     "purchasable": true
@@ -1578,7 +1578,7 @@
     "subtitle": "40mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Cardiovascular",
-    "pricePence": 300,
+    "pricePence": 600,
     "stock": 5,
     "unit": "items",
     "purchasable": true
@@ -1600,7 +1600,7 @@
     "subtitle": "10mg • 10 tablets per strip",
     "category": "Pharma",
     "section": "Hair & Skin",
-    "pricePence": 300,
+    "pricePence": 600,
     "stock": 10,
     "unit": "items",
     "purchasable": true
