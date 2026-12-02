@@ -449,6 +449,12 @@ const STOCK_RESERVATION_MS = STOCK_RESERVATION_MINUTES * 60 * 1000;
    AFFILIATE CODES
    ========================================================= */
 
+// Referral / affiliate codes are switched off. Nobody can use one at
+// checkout, and no code is reseeded on start. The list below is kept only so
+// the affiliates' earnings (money already owed to them) can still be viewed
+// and paid out. Set to true to bring the codes back.
+const REFERRAL_CODES_ENABLED = false;
+
 const AFFILIATE_DISCOUNT_PERCENT = 7.5;
 const AFFILIATE_COMMISSION_PERCENT = 5;
 
@@ -835,10 +841,79 @@ let products = [];
 const PRODUCTS_FILE = path.join(DATA_DIR, "products.json");
 const BUNDLED_PRODUCTS = path.join(__dirname, "public", "products.json");
 
+/**
+ * Every product description follows the same pattern, however it was typed
+ * (bot, /manage panel or products.json):
+ *   tablets   "10mg • 10 tablets per strip"   (or "per tub")
+ *   capsules  "20mg per capsule • 30 capsules per pouch"
+ *   peptides  "10mg vial"
+ *   oils      "250mg/ml • 10ml vial"
+ * Units are joined to the number in lower case ("10 MG" → "10mg"), parts are
+ * separated by " • ", the pack size goes last, and a tablet strength in grams
+ * is written in mg ("1g" → "1000mg").
+ */
+function tidySubtitle(raw, category = "") {
+  let s = String(raw ?? "").replace(/\s+/g, " ").trim();
+  if (!s) return "";
+  s = s.replace(/(\d),(\d{3})(?!\d)/g, "$1$2")
+    .replace(/[µμ]g\b/gi, "mcg")
+    .replace(/(^|[^\d.])\.(\d)/g, (_, before, digit) => `${before}0.${digit}`)
+    .replace(/(\d+(?:\.\d+)?)\s*(mcg|mg|ml|g)\b/gi, (_, n, unit) => n + unit.toLowerCase())
+    .replace(/(\d+(?:\.\d+)?)\s*iu\b/gi, "$1 IU")
+    .replace(/(\d+(?:\.\d+)?)\s+%/g, "$1%")
+    // "0.5mg 10 tablets" → "0.5mg • 10 tablets"
+    .replace(/(\d(?:mcg|mg|g|%))\s+(?=\d+\s*(?:tabs?|tablets?|pills?|caps?|capsules?)\b)/gi, "$1 • ")
+    // "10mg x 10" / "10mg x10" → "10mg • x10"
+    .replace(/(\d(?:mcg|mg|g|%)?)\s+x\s*(\d+)\b(?!\s*(?:mcg|mg|ml|g)\b)/gi, "$1 • x$2")
+    .replace(/\s*(?:[•·|;]|,(?!\d)|\s[-–]\s)\s*/g, " • ");
+
+  const tabletsIn = { tub: "tub", pot: "tub", bottle: "tub", jar: "tub" };
+  let parts = s.split(" • ").map(part => part.trim()).filter(Boolean).map(part => {
+    let m;
+    if ((m = part.match(/^(?:x\s*(\d+)|(\d+)\s*x)$/i))) return `${m[1] || m[2]} tablets per strip`;
+    if ((m = part.match(/^(?:strips?|blisters?)\s+of\s+(\d+)(?:\s*(?:tabs?|tablets?|pills?))?$/i))) return `${m[1]} tablets per strip`;
+    if ((m = part.match(/^(\d+)\s*(?:tabs?|tablets?|pills?)(?:\s*(?:per|\/|a|in each|each|in a)?\s*(strip|blister|tub|pot|bottle|jar))?$/i))) {
+      return `${m[1]} tablets per ${tabletsIn[String(m[2] || "").toLowerCase()] || "strip"}`;
+    }
+    if ((m = part.match(/^(\d+)\s*(?:per|\/|a)\s*(strip|blister|tub|pot|bottle|jar)$/i))) {
+      return `${m[1]} tablets per ${tabletsIn[m[2].toLowerCase()] || "strip"}`;
+    }
+    if ((m = part.match(/^(\d+)\s*(?:caps?|capsules?)(?:\s*(?:per|\/|a|in each|each|in a)?\s*(pouch|bag|tub|pot|bottle|jar))?$/i))) {
+      return `${m[1]} capsules per ${m[2] ? (m[2].toLowerCase() === "bag" ? "pouch" : tabletsIn[m[2].toLowerCase()] || m[2].toLowerCase()) : "pouch"}`;
+    }
+    return part;
+  });
+
+  const isPack = part => /^\d+ (?:tablets|capsules) per /.test(part);
+  if (parts.some(isPack)) {
+    // Tablet strengths in mg: "1g" → "1000mg".
+    parts = parts.map(part => {
+      const g = part.match(/^(\d+(?:\.\d+)?)g$/);
+      return g ? `${+(Number(g[1]) * 1000).toFixed(3)}mg` : part;
+    });
+  }
+  // Peptide vials: "10mg" or "10mg • vial" → "10mg vial".
+  if (String(category).toLowerCase() === "peps") {
+    const vialIndex = parts.findIndex(part => /^vials?$/i.test(part));
+    if (vialIndex !== -1) parts.splice(vialIndex, 1);
+    if (parts.length === 1 && /^\d+(?:\.\d+)?(?:mcg|mg|ml)$/.test(parts[0])) parts[0] += " vial";
+  }
+  parts = [...new Set(parts)];
+  return [...parts.filter(part => !isPack(part)), ...parts.filter(isPack)].join(" • ");
+}
+
+function tidyProduct(product) {
+  if (!product) return product;
+  if (typeof product.name === "string") product.name = product.name.replace(/\s+/g, " ").trim();
+  if (product.subtitle !== undefined) product.subtitle = tidySubtitle(product.subtitle, product.category);
+  return product;
+}
+
 function saveProductsFile() {
   // Saved catalogue lives in DATA_DIR so admin edits survive restarts and
   // redeploys (when DATA_DIR is a persistent disk). The bundled
   // public/products.json is left untouched so the deploy stays read-only.
+  products.forEach(tidyProduct);
   const clean = products.map(({ priceOverridden, cataloguePricePence, ...item }) => {
     const live = getInventoryStmt.get(Number(item.id));
     return live ? { ...item, stock: Number(live.stock) } : item;
@@ -948,6 +1023,7 @@ function loadCatalogue() {
 
 try {
   products = loadCatalogue();
+  products.forEach(tidyProduct);
 } catch (err) {
   console.error("PRODUCT LOAD ERROR:", err);
   process.exit(1);
@@ -2843,7 +2919,7 @@ for (const affiliate of affiliateCodes) {
       referralOwner: affiliate.owner,
       commissionPercent: AFFILIATE_COMMISSION_PERCENT,
       cashOnly: true,
-      active: true,
+      active: REFERRAL_CODES_ENABLED,
       protected: true
     }
   );
@@ -2872,6 +2948,17 @@ for (const affiliate of affiliateCodes) {
       affiliate.code,
       existing
     );
+  }
+}
+
+// With referral codes switched off, every referral code in the database
+// (including ones not in the list above) is turned off too.
+if (!REFERRAL_CODES_ENABLED) {
+  for (const [code, record] of discountCodes) {
+    if (record && record.active !== false) {
+      record.active = false;
+      saveDiscountCode(code, record);
+    }
   }
 }
 
@@ -2931,6 +3018,114 @@ if (getMetaValue("fix:memantine_10mg_v1") !== "done") {
   try { saveProductsFile(); } catch {}
   console.log(`Memantine: merged into #${KEEP} 10mg £6, stock ${AVAILABLE}, ${switched} order(s) switched`);
   setMetaValue("fix:memantine_10mg_v1", "done");
+}
+
+// One-off: stock delivery of 2 Dec 2026 (stock_items.csv).
+// - `add` goes on top of whatever is live now (nothing sold is lost).
+// - Glutathione 600mg is set to 30 in total: the 30 vials on the shelf,
+//   less any already set aside for paid orders that haven't gone out.
+// - New products get the next free id, unless one with the same name and
+//   subtitle already exists, in which case stock is added to that one.
+// Runs once; public/products.json stock numbers are deliberately left as they
+// were so the deploy doesn't add the same delivery a second time.
+if (getMetaValue("fix:stock_delivery_2026_12_02") !== "done") {
+  const report = [];
+  const live = id => Number(getInventoryStmt.get(Number(id))?.stock || 0);
+  const applyUpdate = (id, { add = 0, setTotal = null, fields = {}, priceChanged = false }) => {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id} not found, skipped`); return; }
+    const before = live(id);
+    const after = setTotal !== null ? Math.max(0, setTotal) : before + add;
+    setInventoryStmt.run(Number(id), after);
+    product.stock = after;
+    Object.assign(product, fields);
+    if (after > 0) product.purchasable = true;
+    if (priceChanged) promotionsApi.clearPriceOverride(Number(id));
+    report.push(`#${id} ${product.name} ${product.subtitle || ""}: ${before} → ${after}`);
+  };
+
+  applyUpdate(212, { add: 30 });                                      // Oral Minoxidil 5mg
+  applyUpdate(188, { add: 30 });                                      // Melatonin 60mg
+  applyUpdate(170, { add: 14, fields: { subtitle: "500mg • 20 tablets per strip" } }); // Metformin 500mg
+  applyUpdate(189, { add: 30 });                                      // Melatonin 10mg
+  applyUpdate(233, { add: 25 });                                      // Ketotifen 1mg
+  applyUpdate(203, { add: 10, fields: { pricePence: 400 }, priceChanged: true }); // Accutane 10mg £4
+  applyUpdate(147, { add: 10 });                                      // Glutathione 1500mg
+  applyUpdate(149, { add: 10 });                                      // Cagri 10mg
+
+  // Glutathione 600mg: 30 vials in total.
+  {
+    const ID = 146, ON_SHELF = 30;
+    const notSentYet = order => !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+    const setAside = [...orders.values()]
+      .filter(order => order.paymentStatus === "paid" && order.stockDeducted && notSentYet(order))
+      .flatMap(order => order.items || [])
+      .filter(item => Number(item.id) === ID)
+      .reduce((sum, item) => sum + Number(item.quantity || 0), 0);
+    applyUpdate(ID, { setTotal: ON_SHELF - setAside });
+    if (setAside) report.push(`(${setAside} Glutathione 600mg set aside for paid orders not yet sent)`);
+  }
+
+  // New products.
+  const newProducts = [
+    { name: "Memantine", subtitle: "5mg • 10 tablets per strip", category: "Pharma", section: "Neurology & Wakefulness", pricePence: 400, stock: 30 },
+    { name: "Accutane", subtitle: "20mg • 10 tablets per strip", category: "Pharma", section: "Hair & Skin", pricePence: 600, stock: 10 },
+    { name: "L-Carnitine", subtitle: "600mg vial", category: "Peps", section: "Metabolic Research", pricePence: 1500, stock: 20 }
+  ];
+  for (const entry of newProducts) {
+    const existing = products.find(product =>
+      String(product.name).toLowerCase() === entry.name.toLowerCase() &&
+      String(product.subtitle || "").toLowerCase() === entry.subtitle.toLowerCase());
+    if (existing) {
+      applyUpdate(existing.id, { add: entry.stock, fields: { pricePence: entry.pricePence }, priceChanged: true });
+      continue;
+    }
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, ...entry, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, entry.stock);
+    report.push(`Added #${id} ${entry.name} ${entry.subtitle} £${(entry.pricePence / 100).toFixed(2)}, stock ${entry.stock}`);
+  }
+
+  try { saveProductsFile(); } catch {}
+  console.log(`Stock delivery 2 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:stock_delivery_2026_12_02", "done");
+}
+
+// One-off: Pharma price review of 2 Dec 2026 (agreed strength by strength).
+// Any price override set in the admin for these products is cleared so the
+// new price is the one customers see.
+if (getMetaValue("fix:pharma_prices_2026_12_02") !== "done") {
+  const NEW_PRICES = {
+    238: 400, 177: 600,            // Cabergoline 0.25mg / 0.5mg
+    239: 400, 168: 600,            // Empagliflozin 10mg / 25mg
+    240: 400, 173: 600,            // Yohimbine 5mg / 10mg
+    161: 400, 241: 600,            // Rosuvastatin 10mg / 40mg
+    189: 300, 190: 400, 188: 600,  // Melatonin 10mg / 20mg / 60mg
+    247: 300, 212: 400, 243: 600,  // Oral Minoxidil 2.5mg / 5mg / 10mg
+    207: 500, 208: 600, 206: 700,  // Isotretinoin cream 0.025% / 0.05% / 0.1%
+    194: 400, 195: 700,            // Armodafinil 150mg / 250mg
+    163: 400, 249: 600,            // Eplerenone 25mg / 50mg
+    169: 400, 250: 600,            // Imeglimin 500mg / 1000mg
+    187: 1800, 186: 2300           // Lemborexant 5mg / 10mg
+  };
+  const report = [];
+  for (const [id, pricePence] of Object.entries(NEW_PRICES)) {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id} not found, skipped`); continue; }
+    const before = Number(promotionsApi.getPriceOverride(Number(id)) ?? product.pricePence);
+    product.pricePence = pricePence;
+    promotionsApi.clearPriceOverride(Number(id));
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: £${(before / 100).toFixed(2)} → £${(pricePence / 100).toFixed(2)}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma prices 2 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_prices_2026_12_02", "done");
 }
 
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
@@ -4266,6 +4461,7 @@ app.get(
       discountCodes.get(code);
 
     if (
+      !REFERRAL_CODES_ENABLED ||
       !record ||
       record.active === false
     ) {
@@ -4560,9 +4756,9 @@ function priceBasket(body, buyer) {
   // ---- Affiliate code -------------------------------------------------
   const submittedCode = body?.discountCode ? normaliseCode(body.discountCode) : "";
   const affiliateRecord = submittedCode ? discountCodes.get(submittedCode) : null;
-  const validAffiliate = affiliateRecord && affiliateRecord.active !== false ? affiliateRecord : null;
+  const validAffiliate = REFERRAL_CODES_ENABLED && affiliateRecord && affiliateRecord.active !== false ? affiliateRecord : null;
   if (submittedCode && !validAffiliate) {
-    return { error: "That affiliate code isn't valid.", status: 400 };
+    return { error: "That code isn't valid.", status: 400 };
   }
   if (validAffiliate) {
     const ownerHandle = normaliseUsername(validAffiliate.referralOwner);

@@ -455,7 +455,70 @@ function subtitleLines(product) {
   return [...new Set(lines.filter(Boolean))];
 }
 
-function shopCard(p) {
+/* =========================================================
+   STRENGTH PICKER
+   Products with the same name (e.g. Memantine 5mg and 10mg) show as one
+   card with a button per strength. Each strength is still its own product
+   with its own price and stock; the card shows the one picked.
+   ========================================================= */
+
+const pickedStrength = {};
+
+function variantKey(product) {
+  return `${String(product.category || "").trim().toLowerCase()}|${String(product.name || "").trim().toLowerCase()}`;
+}
+
+function strengthLabel(product) {
+  const first = String(product.subtitle || "").split(/\s*[•·|]\s*/)[0].trim();
+  return first.replace(/\s+(?:vial|per capsule)$/i, "") || String(product.subtitle || product.name || "");
+}
+
+function strengthValue(product) {
+  const match = String(product.subtitle || "").match(/(\d+(?:\.\d+)?)\s*(mcg|mg|g)?/i);
+  if (!match) return Infinity;
+  const unit = String(match[2] || "mg").toLowerCase();
+  return Number(match[1]) * (unit === "mcg" ? 0.001 : unit === "g" ? 1000 : 1);
+}
+
+function shopCards(list) {
+  const groups = new Map();
+  for (const product of list) {
+    const key = variantKey(product);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(product);
+  }
+  return [...groups.values()].map(group => {
+    if (group.length === 1) return shopCard(group[0]);
+    const variants = group.slice().sort((a, b) =>
+      strengthValue(a) - strengthValue(b) ||
+      String(a.subtitle || "").localeCompare(String(b.subtitle || ""), undefined, { numeric: true }));
+    const key = variantKey(variants[0]);
+    const picked =
+      variants.find(v => Number(v.id) === Number(pickedStrength[key])) ||
+      variants.find(v => Number(basket[Number(v.id)] || 0) > 0) ||
+      variants.find(v => Number(v.stock || 0) > 0) ||
+      variants[0];
+    return shopCard(picked, variants);
+  }).join("");
+}
+
+function strengthPicker(picked, variants) {
+  if (!variants || variants.length < 2) return "";
+  return `<div class="strength-picker" role="group" aria-label="Strength">${variants.map(v => {
+    const inBasket = Number(basket[Number(v.id)] || 0);
+    const out = Number(v.stock || 0) <= 0;
+    return `<button type="button" class="strength-chip${Number(v.id) === Number(picked.id) ? " active" : ""}${out ? " out" : ""}" data-strength="${Number(v.id)}" data-strength-key="${escapeHtml(variantKey(v))}">${escapeHtml(strengthLabel(v))}${inBasket ? ` <span class="strength-count">×${inBasket}</span>` : ""}</button>`;
+  }).join("")}</div>`;
+}
+
+document.addEventListener("click", event => {
+  const chip = event.target.closest("[data-strength]");
+  if (!chip) return;
+  pickedStrength[chip.dataset.strengthKey] = Number(chip.dataset.strength);
+  renderProducts();
+});
+
+function shopCard(p, variants) {
   const id =
     Number(
       p.id
@@ -513,6 +576,8 @@ function shopCard(p) {
             ? blendLines(p).map(line => `<div class="sub compound-line">${escapeHtml(line)}</div>`).join("")
             : subtitleLines(p).map(line => `<div class="sub compound-line">${escapeHtml(line)}</div>`).join("")
         }
+
+        ${strengthPicker(p, variants)}
 
         ${Number(stock) <= 0 ? `<button type="button" class="restock-link" data-restock="${id}">Tell me when it's back</button>` : ""}
         <div class="stock-corner">${stockBadge(p.stock, p.unit, p.category)}</div>
@@ -664,7 +729,21 @@ function compareProducts(a, b) {
   }
   const rank = compoundRank(a.name) - compoundRank(b.name);
   if (rank) return rank;
-  return String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true });
+  return String(a.name || "").localeCompare(String(b.name || ""), undefined, { numeric: true }) ||
+    compareStrength(a, b);
+}
+
+// Sizes of the same product are listed smallest strength first
+// (0.25mg before 0.5mg, 15mg vial before 60mg vial).
+function compareStrength(a, b) {
+  const strength = product => {
+    const match = String(product.subtitle || "").match(/(\d+(?:\.\d+)?)\s*(mcg|mg|g)?/i);
+    if (!match) return Infinity;
+    const unit = String(match[2] || "mg").toLowerCase();
+    return Number(match[1]) * (unit === "mcg" ? 0.001 : unit === "g" ? 1000 : 1);
+  };
+  return (strength(a) - strength(b)) ||
+    String(a.subtitle || "").localeCompare(String(b.subtitle || ""), undefined, { numeric: true });
 }
 
 function renderProducts() {
@@ -697,7 +776,7 @@ function renderProducts() {
   const query = String(document.getElementById("shopSearch")?.value || "").trim();
   if (query) {
     container.innerHTML = visibleProducts.length
-      ? `<div class="section-title">Results for “${query}”</div>${visibleProducts.map(shopCard).join("")}`
+      ? `<div class="section-title">Results for “${query}”</div>${shopCards(visibleProducts)}`
       : `<div class="catalogue-error">No products match “${query}”.</div>`;
     return;
   }
@@ -706,7 +785,7 @@ function renderProducts() {
     const favs = JSON.parse(localStorage.getItem("kage-favs") || "[]").map(Number);
     const saved = visibleProducts.filter(product => favs.includes(Number(product.id)));
     container.innerHTML = saved.length
-      ? `<div class="section-title">Favourites</div>${saved.map(shopCard).join("")}`
+      ? `<div class="section-title">Favourites</div>${shopCards(saved)}`
       : `<div class="catalogue-error">Tap the star on a product to save it here.</div>`;
     return;
   }
@@ -715,11 +794,7 @@ function renderProducts() {
     !currentCategory
   ) {
     container.innerHTML =
-      visibleProducts
-        .map(
-          shopCard
-        )
-        .join("");
+      shopCards(visibleProducts);
 
     return;
   }
@@ -761,11 +836,7 @@ function renderProducts() {
     `;
 
     html +=
-      shopItems
-        .map(
-          shopCard
-        )
-        .join("");
+      shopCards(shopItems);
   }
 
   if (
@@ -783,7 +854,7 @@ function renderProducts() {
 
     html =
       fallback.length
-        ? `<div class="section-title">${escapeHtml(currentCategory)}</div>${fallback.map(shopCard).join("")}`
+        ? `<div class="section-title">${escapeHtml(currentCategory)}</div>${shopCards(fallback)}`
         : "";
   }
 
