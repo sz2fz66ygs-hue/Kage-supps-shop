@@ -2274,6 +2274,9 @@ function findOrdersByName(query, list) {
   }).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 }
 
+// A UK postcode anywhere in the text, e.g. "SW1A 1AA", "m11ae".
+const UK_POSTCODE = /\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i;
+
 function splitAddressForLabel(address) {
   const lines = String(address || "").split(/\n|,/).map(line => line.trim()).filter(Boolean);
   const postcodeIndex = [...lines].reverse().findIndex(line => /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(line));
@@ -4951,6 +4954,10 @@ app.post(
         items.length === 0
       ) {
         return res.status(400).json({ error: "Missing order details" });
+      }
+      // A UK postcode is required so every parcel can be labelled.
+      if (!UK_POSTCODE.test(String(address))) {
+        return res.status(400).json({ error: "Please add your postcode to your delivery address." });
       }
 
       const buyer = getBuyer(req);

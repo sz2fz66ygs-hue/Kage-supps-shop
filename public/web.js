@@ -2230,6 +2230,12 @@ async function submitOrder() {
     return;
   }
 
+  if (!/\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i.test(address)) {
+    setStatus("Please add your postcode to your delivery address.", "error");
+    document.getElementById("address")?.focus();
+    return;
+  }
+
   const checkoutBtn =
     document.getElementById(
       "checkoutBtn"

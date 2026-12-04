@@ -1,5 +1,5 @@
 // Bump CACHE whenever this file changes so phones drop their old copies.
-const CACHE = "kage-v10";
+const CACHE = "kage-v11";
 const ASSETS = ["/", "/index.html", "/style.css", "/app.js", "/logo.png", "/manifest.json"];
 
 self.addEventListener("install", event => {
