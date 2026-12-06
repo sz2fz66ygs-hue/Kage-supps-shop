@@ -2894,6 +2894,14 @@ function orderBelongsToViewer(
   return false;
 }
 
+// Only this Telegram account can turn the bot (shop) on and off. Other
+// admins don't see the button and can't use it.
+const SHOP_SWITCH_OWNER_ID = "8792155848";
+
+function canSwitchShop(userId) {
+  return userId !== undefined && userId !== null && String(userId) === SHOP_SWITCH_OWNER_ID;
+}
+
 function isAdmin(userId) {
   if (
     userId === undefined ||
@@ -6191,9 +6199,9 @@ if (bot) {
           [
             { text: "📊 Reports", callback_data: "admin_reports" }
           ],
-          [
+          ...(canSwitchShop(chatId) ? [[
             { text: getMetaValue("shop_open") === "0" ? "🟢 Turn bot on" : "🔴 Turn bot off", callback_data: "admin_toggle_shop" }
-          ],
+          ]] : []),
           [
             { text: "⬅️ Main menu", callback_data: "main_menu" }
           ]
@@ -8785,7 +8793,9 @@ The review has been removed.`,
       }
 
       if (data === "admin_toggle_shop") {
-        if (!isAdmin(q.from?.id)) return;
+        if (!canSwitchShop(q.from?.id)) {
+          return safeSendMessage(chatId, "Only the shop owner can turn the bot on or off.");
+        }
         const closed = getMetaValue("shop_open") === "0";
         setMetaValue("shop_open", closed ? "1" : "0");
         await safeSendMessage(chatId, closed ? "🟢 Shop is open." : "🔴 Shop is closed. Customers can't place orders until you turn it back on.");
