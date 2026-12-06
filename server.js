@@ -2274,6 +2274,9 @@ function findOrdersByName(query, list) {
   }).sort((a, b) => new Date(a.createdAt || 0) - new Date(b.createdAt || 0));
 }
 
+// A UK postcode anywhere in the text, e.g. "SW1A 1AA", "m11ae".
+const UK_POSTCODE = /\b(?:GIR\s*0AA|[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2})\b/i;
+
 function splitAddressForLabel(address) {
   const lines = String(address || "").split(/\n|,/).map(line => line.trim()).filter(Boolean);
   const postcodeIndex = [...lines].reverse().findIndex(line => /\b[A-Z]{1,2}\d[A-Z\d]?\s*\d[A-Z]{2}\b/i.test(line));
@@ -2889,6 +2892,14 @@ function orderBelongsToViewer(
   }
 
   return false;
+}
+
+// Only this Telegram account can turn the bot (shop) on and off. Other
+// admins don't see the button and can't use it.
+const SHOP_SWITCH_OWNER_ID = "8792155848";
+
+function canSwitchShop(userId) {
+  return userId !== undefined && userId !== null && String(userId) === SHOP_SWITCH_OWNER_ID;
 }
 
 function isAdmin(userId) {
@@ -4952,6 +4963,10 @@ app.post(
       ) {
         return res.status(400).json({ error: "Missing order details" });
       }
+      // A UK postcode is required so every parcel can be labelled.
+      if (!UK_POSTCODE.test(String(address))) {
+        return res.status(400).json({ error: "Please add your postcode to your delivery address." });
+      }
 
       const buyer = getBuyer(req);
       const typedHandle = normaliseUsername(telegramUsername);
@@ -6184,9 +6199,9 @@ if (bot) {
           [
             { text: "📊 Reports", callback_data: "admin_reports" }
           ],
-          [
+          ...(canSwitchShop(chatId) ? [[
             { text: getMetaValue("shop_open") === "0" ? "🟢 Turn bot on" : "🔴 Turn bot off", callback_data: "admin_toggle_shop" }
-          ],
+          ]] : []),
           [
             { text: "⬅️ Main menu", callback_data: "main_menu" }
           ]
@@ -8778,7 +8793,9 @@ The review has been removed.`,
       }
 
       if (data === "admin_toggle_shop") {
-        if (!isAdmin(q.from?.id)) return;
+        if (!canSwitchShop(q.from?.id)) {
+          return safeSendMessage(chatId, "Only the shop owner can turn the bot on or off.");
+        }
         const closed = getMetaValue("shop_open") === "0";
         setMetaValue("shop_open", closed ? "1" : "0");
         await safeSendMessage(chatId, closed ? "🟢 Shop is open." : "🔴 Shop is closed. Customers can't place orders until you turn it back on.");

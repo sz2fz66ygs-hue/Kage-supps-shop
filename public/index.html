@@ -6,7 +6,7 @@
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#ffd700">
   <title>Kage Supps ⚡️</title>
-  <link rel="stylesheet" href="/style.css?v=20261202">
+  <link rel="stylesheet" href="/style.css?v=20261204">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
   
@@ -64,7 +64,7 @@
       <div id="telegramNote" style="font-size:12px;color:#6f6a62;margin-top:4px"></div>
 
       <label for="address">Delivery details</label>
-      <textarea id="address" placeholder="Name, phone, full address, and email" autocomplete="street-address" required rows="5"></textarea>
+      <textarea id="address" placeholder="Name, phone, full address with postcode, and email" autocomplete="street-address" required rows="5"></textarea>
       <input id="name" type="hidden" value="">
       <input id="phone" type="hidden" value="">
 
@@ -109,7 +109,7 @@
     <span id="minBarLabel">£0.00 to £50</span>
     <span class="progress-track"><span id="minBarFill" class="progress-fill"></span></span>
   </div>
-  <script src="/app.js?v=20261202"></script>
+  <script src="/app.js?v=20261204"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
