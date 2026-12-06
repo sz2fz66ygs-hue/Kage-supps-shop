@@ -2898,6 +2898,16 @@ function orderBelongsToViewer(
 // admins don't see the button and can't use it.
 const SHOP_SWITCH_OWNER_ID = "8792155848";
 
+// Safety net: an error while handling one message or button press is logged
+// instead of stopping the whole bot (Render would otherwise restart it, the
+// same message would arrive again, and it would crash again).
+process.on("unhandledRejection", err => {
+  console.error("UNHANDLED ERROR (bot kept running):", err?.stack || err);
+});
+process.on("uncaughtException", err => {
+  console.error("UNCAUGHT ERROR (bot kept running):", err?.stack || err);
+});
+
 function canSwitchShop(userId) {
   return userId !== undefined && userId !== null && String(userId) === SHOP_SWITCH_OWNER_ID;
 }
@@ -6181,7 +6191,7 @@ if (bot) {
     return { reply_markup: { inline_keyboard: buttons } };
   }
 
-  function getAdminDashboardOptions() {
+  function getAdminDashboardOptions(viewerId) {
     return {
       reply_markup: {
         inline_keyboard: [
@@ -6199,7 +6209,7 @@ if (bot) {
           [
             { text: "📊 Reports", callback_data: "admin_reports" }
           ],
-          ...(canSwitchShop(chatId) ? [[
+          ...(canSwitchShop(viewerId) ? [[
             { text: getMetaValue("shop_open") === "0" ? "🟢 Turn bot on" : "🔴 Turn bot off", callback_data: "admin_toggle_shop" }
           ]] : []),
           [
@@ -6301,7 +6311,7 @@ ${outOfStockCount}
 
 Choose an option below.`,
 
-      getAdminDashboardOptions()
+      getAdminDashboardOptions(chatId)
     );
   }
 
