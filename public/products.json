@@ -1403,7 +1403,7 @@
     "category": "Pharma",
     "section": "Digestive",
     "pricePence": 300,
-    "stock": 5,
+    "stock": 3,
     "unit": "items",
     "purchasable": true
   },
@@ -1557,7 +1557,7 @@
     "category": "Pharma",
     "section": "Metabolic",
     "pricePence": 400,
-    "stock": 2,
+    "stock": 0,
     "unit": "items",
     "purchasable": true
   },
@@ -1612,7 +1612,7 @@
     "category": "Research Compounds",
     "section": "Research Compounds",
     "pricePence": 4000,
-    "stock": 7,
+    "stock": 6,
     "unit": "items",
     "purchasable": true
   },
