@@ -460,7 +460,16 @@ const supportTelegramIds =
    SHOP SETTINGS
    ========================================================= */
 
-const MINIMUM_ORDER_PENCE = 5000;
+const MINIMUM_ORDER_PENCE = 2500;
+
+// Most of any one Pharma product (e.g. 3 strips of Memantine 10mg) a
+// customer can buy in one order. Each strength counts separately. Other
+// categories are limited only by stock.
+const PHARMA_MAX_PER_ORDER = 3;
+
+function maxPerOrderFor(product) {
+  return String(product?.category || "").trim().toLowerCase() === "pharma" ? PHARMA_MAX_PER_ORDER : 0;
+}
 const SHIPPING_PENCE = 500;
 const LOW_STOCK_THRESHOLD = 5;
 const STOCK_RESERVATION_MINUTES = Number(process.env.STOCK_RESERVATION_MINUTES || 90);
@@ -1129,7 +1138,7 @@ function getLiveProducts() {
       pricePence: getEffectivePricePence(product, promotionsApi.getPriceOverride),
       siteName: siteName(product),
       priceOverridden: promotionsApi.getPriceOverride(product.id) !== null,
-      maxPerOrder: 0
+      maxPerOrder: maxPerOrderFor(product)
     };
   });
 }
@@ -1780,7 +1789,7 @@ app.post("/api/admin/customers/:id/toggle", (req, res) => {
 
 const settingsFile = path.join(DATA_DIR, "store-settings.json");
 function loadSettings() {
-  try { return JSON.parse(readFileSync(settingsFile, "utf8")); } catch { return { minOrder: 50, notice: "" }; }
+  try { return JSON.parse(readFileSync(settingsFile, "utf8")); } catch { return { minOrder: MINIMUM_ORDER_PENCE / 100, notice: "" }; }
 }
 function saveSettings(s) { writeFileSync(settingsFile, JSON.stringify(s, null, 2)); }
 
@@ -3181,6 +3190,21 @@ if (getMetaValue("fix:pharma_prices_2026_12_02") !== "done") {
   try { saveProductsFile(); } catch {}
   console.log(`Pharma prices 2 Dec 2026:\n  ${report.join("\n  ")}`);
   setMetaValue("fix:pharma_prices_2026_12_02", "done");
+}
+
+// One-off: minimum order lowered to £25. The minimum is a saved setting
+// (also changeable in /manage), so the saved value is updated once.
+if (getMetaValue("fix:min_order_25") !== "done") {
+  try {
+    const settings = loadSettings();
+    const before = settings.minOrder;
+    settings.minOrder = MINIMUM_ORDER_PENCE / 100;
+    saveSettings(settings);
+    console.log(`Minimum order: £${before ?? "default"} → £${settings.minOrder}`);
+    setMetaValue("fix:min_order_25", "done");
+  } catch (err) {
+    console.error("Could not update the minimum order:", err?.message || err);
+  }
 }
 
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
@@ -4796,6 +4820,11 @@ function priceBasket(body, buyer) {
     if (available !== null && quantity > available) {
       return { error: `Not enough stock for ${product.name}. Available: ${available}.`, status: 400 };
     }
+    const maxPerOrder = maxPerOrderFor(product);
+    if (maxPerOrder > 0 && quantity > maxPerOrder) {
+      const strength = String(product.subtitle || "").split(" • ")[0];
+      return { error: `${product.name}${strength ? " " + strength : ""} is limited to ${maxPerOrder} per order.`, status: 400 };
+    }
     const pricePence = getEffectivePricePence(product, promotionsApi.getPriceOverride);
     if (!Number.isInteger(pricePence) || pricePence < 0) {
       return { error: `${product.name} has an invalid price.`, status: 400 };
@@ -4806,8 +4835,8 @@ function priceBasket(body, buyer) {
   }
 
   const settings = loadSettings();
-  const minPounds = Number(settings.minOrder ?? 50);
-  const minPence = Math.round((Number.isFinite(minPounds) ? minPounds : 50) * 100);
+  const minPounds = Number(settings.minOrder ?? MINIMUM_ORDER_PENCE / 100);
+  const minPence = Math.round((Number.isFinite(minPounds) ? minPounds : MINIMUM_ORDER_PENCE / 100) * 100);
 
   // ---- Affiliate code -------------------------------------------------
   const submittedCode = body?.discountCode ? normaliseCode(body.discountCode) : "";

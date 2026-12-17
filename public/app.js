@@ -640,6 +640,8 @@ function shopCard(p, variants) {
 
         ${strengthPicker(p, variants)}
 
+        ${Number(p.maxPerOrder || 0) > 0 ? `<div class="sub compound-line max-per-order">Max ${Number(p.maxPerOrder)} per order</div>` : ""}
+
         ${Number(stock) <= 0 ? `<button type="button" class="restock-link" data-restock="${id}">Tell me when it's back</button>` : ""}
         <div class="stock-corner">${stockBadge(p.stock, p.unit, p.category)}</div>
       </div>
@@ -679,7 +681,7 @@ function shopCard(p, variants) {
                   type="button"
                   ${
                     qty >=
-                    stock
+                    Math.min(stock, Number(p.maxPerOrder || 0) || stock)
                       ? "disabled"
                       : ""
                   }
@@ -992,7 +994,7 @@ function renderProducts() {
               0;
 
             const maxPerOrder = Number(product.maxPerOrder || 0);
-            const cap = stock;
+            const cap = maxPerOrder > 0 ? Math.min(stock, maxPerOrder) : stock;
             const next =
               Math.max(
                 0,
@@ -1501,7 +1503,7 @@ function renderBasket() {
   let totalBeforeShipping = appliedStoreCredit
     ? Math.max(0, subtotal - credit)
     : Math.max(0, afterPromotion - affiliateDiscount - storewideDiscount - spendThresholdDiscount - personalCredit);
-  let minimum = 5000;
+  let minimum = 2500;
   // Same rule as the server: any store credit lifts the minimum.
   let belowMinimum = credit <= 0 && totalBeforeShipping < minimum;
 

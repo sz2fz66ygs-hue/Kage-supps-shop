@@ -579,6 +579,8 @@ function shopCard(p, variants) {
 
         ${strengthPicker(p, variants)}
 
+        ${Number(p.maxPerOrder || 0) > 0 ? `<div class="sub compound-line max-per-order">Max ${Number(p.maxPerOrder)} per order</div>` : ""}
+
         ${Number(stock) <= 0 ? `<button type="button" class="restock-link" data-restock="${id}">Tell me when it's back</button>` : ""}
         <div class="stock-corner">${stockBadge(p.stock, p.unit, p.category)}</div>
       </div>
@@ -1386,7 +1388,7 @@ function renderBasket() {
     const pill = document.getElementById("cartJump");
     if (pill) pill.classList.toggle("has-items", basketCount() > 0);
   }
-  const minimum = 5000;
+  const minimum = 2500;
   const showMin = basketCount() > 0 && totalBeforeShipping < minimum;
   const percent = Math.min(100, Math.round((totalBeforeShipping / minimum) * 100));
   const short = Math.max(0, minimum - totalBeforeShipping);
@@ -1400,7 +1402,7 @@ function renderBasket() {
   if (minBar) {
     minBar.hidden = !showMin;
     if (showMin) {
-      if (minBarLabel) minBarLabel.textContent = `${money(short)} to £50`;
+      if (minBarLabel) minBarLabel.textContent = `${money(short)} to £25`;
       if (minBarFill) minBarFill.style.width = `${percent}%`;
     }
   }
