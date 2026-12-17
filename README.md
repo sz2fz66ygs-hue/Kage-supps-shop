@@ -35,7 +35,8 @@ variables, and redeploy.
 - REFERRAL_DISCOUNT_PERCENT (default 10) — flat discount % on a customer's own loyalty-earned referral code (see below); does not affect `Y8`, which has its own fixed tiers
 - REFERRAL_COMMISSION_PERCENT (default 5) — flat commission % on a customer's own loyalty-earned referral code; does not affect `Y8`
 - ADMIN_API_SECRET (optional) — required to create flat, non-referral discount codes via the admin API
-- ETH_RECEIVING_ADDRESS — your Ethereum wallet address, used to receive USDT (ERC-20) payments. Leave unset to disable crypto payment automation
+- Payment addresses — new orders take turns between the addresses in `PAYMENT_ADDRESSES_DEFAULT` near the top of `server.js` (order 1 gets the first, order 2 the second, …). Each order keeps the address it was shown and its payment is checked against that address. To change the list without editing code, set `ETH_RECEIVING_ADDRESSES` to a comma-separated list.
+- ETH_RECEIVING_ADDRESS — the old single address. Only used to check payments for orders placed before the rotation was added; never given to a new order
 - ETHERSCAN_API_KEY — API key used to look up transactions on-chain
 - USDT_CONTRACT_ADDRESS (optional) — defaults to the mainnet USDT contract; only override where appropriate
 - PAYMENT_TOLERANCE_USDT (default 1) — how far, in USDT, a payment may fall short of the quote and still auto-confirm. Overpayments are always accepted. (PAYMENT_TOLERANCE_PENCE is still read if PAYMENT_TOLERANCE_USDT is not set.)

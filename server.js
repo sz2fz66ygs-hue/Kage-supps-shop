@@ -375,8 +375,29 @@ const token =
   process.env.TELEGRAM ||
   process.env.TELEGRAM_BOT_TOKEN;
 
-const receivingAddress =
-  process.env.ETH_RECEIVING_ADDRESS || "";
+// USDT (ERC-20) payment addresses. New orders take turns: order 1 gets the
+// first, order 2 the second, and so on. Each order remembers the address it
+// was shown and its payment is checked against that address.
+// ETH_RECEIVING_ADDRESSES (comma-separated) in the environment replaces this
+// list if set.
+const PAYMENT_ADDRESSES_DEFAULT = [
+  "0x1129AC4727Fcb981E3F23F6d398927436aa7cD5f",
+  "0xeE8E0d0c0AF8B6D17928f88A27467D3472C7C02f"
+];
+const paymentAddresses = (
+  process.env.ETH_RECEIVING_ADDRESSES
+    ? String(process.env.ETH_RECEIVING_ADDRESSES).split(",")
+    : PAYMENT_ADDRESSES_DEFAULT
+).map(address => address.trim()).filter(address => /^0x[0-9a-fA-F]{40}$/.test(address));
+
+// Orders placed before the rotation was added were shown the old single
+// address (ETH_RECEIVING_ADDRESS), so their payments are still checked
+// against it. It is never given to a new order.
+const legacyReceivingAddress =
+  process.env.ETH_RECEIVING_ADDRESS || paymentAddresses[0] || "";
+
+// "Is a payment address set up at all?"
+const receivingAddress = paymentAddresses[0] || legacyReceivingAddress;
 
 const etherscanApiKey =
   process.env.ETHERSCAN ||
@@ -2348,6 +2369,19 @@ async function sendLabelParts(chatId, order) {
   });
 }
 
+// Next address in the rotation for a new order.
+function nextPaymentAddress() {
+  if (!paymentAddresses.length) return legacyReceivingAddress;
+  const index = Number(getMetaValue("payment_address_next") || 0) % paymentAddresses.length;
+  setMetaValue("payment_address_next", String((index + 1) % paymentAddresses.length));
+  return paymentAddresses[index];
+}
+
+// The address this order was shown (older orders: the old single address).
+function paymentAddressFor(order) {
+  return order?.paymentAddress || legacyReceivingAddress;
+}
+
 function getPackingChatId() {
   return getMetaValue("packing_chat_id") || "";
 }
@@ -3505,9 +3539,9 @@ if (token) {
     });
 
     if (!etherscanApiKey || !receivingAddress) {
-      console.error("PAYMENT CHECKER NOT CONFIGURED — set ETHERSCAN_API_KEY and ETH_RECEIVING_ADDRESS");
+      console.error("PAYMENT CHECKER NOT CONFIGURED — set ETHERSCAN_API_KEY");
     } else {
-      console.log("Payment checker configured.");
+      console.log(`Payment checker configured. Rotating ${paymentAddresses.length} address(es): ${paymentAddresses.join(", ")}`);
     }
 
     bot.on("new_chat_members", msg => {
@@ -3818,7 +3852,7 @@ async function autoApprovePendingPayments() {
       if (check.ok) {
         const paid = await markOrderPaid(order);
         if (paid.ok) {
-          await notifyAdmins(`✅ PAYMENT AUTO APPROVED\n\nOrder #${order.orderId}\n${order.customerName}\n${check.received.toFixed(2)} USDT matched ${check.expected}\n${order.transactionId}`);
+          await notifyAdmins(`✅ PAYMENT AUTO APPROVED\n\nOrder #${order.orderId}\n${order.customerName}\n${check.received.toFixed(2)} USDT matched ${check.expected}\nTo: ${paymentAddressFor(order)}\n${order.transactionId}`);
         }
       }
     } catch (err) {
@@ -4003,8 +4037,9 @@ async function verifyUsdtPayment(hash, expectedUsdt, order = null) {
     return { ok: false, reason: "Payment checker is not configured." };
   }
 
-  const want = receivingAddress.toLowerCase();
-  const query = `module=account&action=tokentx&contractaddress=${USDT_CONTRACT}&address=${receivingAddress}&page=1&offset=200&sort=desc&apikey=${etherscanApiKey}`;
+  const payTo = paymentAddressFor(order);
+  const want = payTo.toLowerCase();
+  const query = `module=account&action=tokentx&contractaddress=${USDT_CONTRACT}&address=${payTo}&page=1&offset=200&sort=desc&apikey=${etherscanApiKey}`;
   const urls = [
     `https://api.etherscan.io/v2/api?chainid=1&${query}`,
     `https://api.etherscan.io/api?${query}`
@@ -5075,6 +5110,9 @@ app.post(
           error: reservationResult.error || "One or more products are no longer available."
         });
       }
+      // Next payment address in the rotation (orders paid in full by store
+      // credit don't need one).
+      if (Number(order.totalPence) > 0) order.paymentAddress = nextPaymentAddress();
 
       saveNextOrderId(nextOrderId + 1);
 
@@ -5281,7 +5319,7 @@ ${order.reservationExpiresAt}`}`
           method: "crypto",
           network: "ERC-20",
           address:
-            receivingAddress,
+            paymentAddressFor(order),
           quote: {
             USDT:
               usdtQuote ||
@@ -5389,7 +5427,7 @@ app.get(
       payment: open ? {
         method: "crypto",
         network: "ERC-20",
-        address: receivingAddress,
+        address: paymentAddressFor(order),
         quote: { USDT: order.quotedUsdt || "QUOTE_PENDING" },
         instructions: receivingAddress
           ? `Send ${order.quotedUsdt || "the quoted"} USDT using Ethereum ERC-20 only, then submit the transaction hash. It can take a few minutes to confirm.`
@@ -6483,6 +6521,7 @@ Choose an option below.`,
     const extras = [
       order.telegramUsername ? `Telegram: @${normaliseUsername(order.telegramUsername)}` : "",
       order.transactionId ? `Transaction: ${order.transactionId}` : "",
+      order.paymentAddress ? `Pay to: ${order.paymentAddress}` : "",
       order.trackingNumber ? `Tracking: ${order.trackingNumber}` : "",
       notes ? `Notes:\n${notes}` : ""
     ].filter(Boolean).join("\n\n");
