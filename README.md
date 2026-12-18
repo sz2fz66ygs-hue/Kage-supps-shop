@@ -89,6 +89,11 @@ So `10 MG x 10` becomes `10mg • 10 tablets per strip`, and `1g` tablets
 become `1000mg`. Sizes of the same product are listed smallest first.
 
 
+## Minimum order and limits
+
+- Minimum order: £25 after discounts (`MINIMUM_ORDER_PENCE` in `server.js`; also changeable in /manage).
+- Pharma: at most 3 of any one product per order (`PHARMA_MAX_PER_ORDER`). Each strength counts separately (3 × 5mg and 3 × 10mg is fine). Other categories are limited only by stock. The bot's "Set order limits" screen is not used.
+
 ## Discount codes & referrals
 
 **Referral / affiliate codes are switched off** (`REFERRAL_CODES_ENABLED =

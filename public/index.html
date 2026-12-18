@@ -6,7 +6,7 @@
   <link rel="manifest" href="/manifest.json">
   <meta name="theme-color" content="#ffd700">
   <title>Kage Supps ⚡️</title>
-  <link rel="stylesheet" href="/style.css?v=20261204">
+  <link rel="stylesheet" href="/style.css?v=20261217">
   <script src="https://telegram.org/js/telegram-web-app.js"></script>
 
   
@@ -71,7 +71,7 @@
       <div class="divider"></div>
 
       <div class="shop-notice">
-        <strong>Minimum order value: £50</strong><br>
+        <strong>Minimum order value: £25</strong><br>
         Discounts are applied after the basket reaches the minimum. Delivery is added by the server at checkout.
       </div>
 
@@ -106,10 +106,10 @@
   </main>
 
   <div id="minBar" class="min-bar" hidden>
-    <span id="minBarLabel">£0.00 to £50</span>
+    <span id="minBarLabel">£0.00 to £25</span>
     <span class="progress-track"><span id="minBarFill" class="progress-fill"></span></span>
   </div>
-  <script src="/app.js?v=20261204"></script>
+  <script src="/app.js?v=20261217"></script>
   <script>
     if ("serviceWorker" in navigator) {
       window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(() => {}));
