@@ -10576,13 +10576,30 @@ Customers can no longer use the store-wide promo code.`,
 
       /* OUT OF STOCK OFFER */
 
+      // What the customer actually paid for this line: its list price less
+      // its share of the order's discounts (promotions, WEEKEND10, spend
+      // threshold, affiliate, personal credit), spread in proportion to price.
+      // Delivery is not included.
+      const oosPaidForItem = (order, item) => {
+        const line = Number(item?.lineTotalPence || (Number(item?.pricePence || 0) * Number(item?.quantity || 0)));
+        const subtotal = Number(order?.subtotalPence || 0) ||
+          (order?.items || []).reduce((sum, i) => sum + Number(i.lineTotalPence || (Number(i.pricePence || 0) * Number(i.quantity || 0))), 0);
+        const savings = Number.isFinite(Number(order?.totalSavingsPence))
+          ? Number(order.totalSavingsPence)
+          : ["promotionDiscountPence", "discountPence", "storewideDiscountPence", "spendThresholdDiscountPence", "personalTenPence"]
+              .reduce((sum, key) => sum + Number(order?.[key] || 0), 0);
+        if (!(subtotal > 0) || !(line > 0)) return { listPence: line, paidPence: line };
+        const share = Math.min(1, Math.max(0, subtotal - savings) / subtotal);
+        return { listPence: line, paidPence: Math.round(line * share) };
+      };
+
       if (data.startsWith("oos_") && !data.startsWith("oos_item_") && !data.startsWith("oos_credit_") && !data.startsWith("oos_swap_")) {
         if (!isAdmin(q.from?.id)) return;
         const orderId = Number(data.replace("oos_", ""));
         const order = orders.get(orderId);
         if (!order) return safeSendMessage(chatId, "Order not found.");
         const buttons = (order.items || []).map((item, index) => {
-          const amount = money(Number(item.lineTotalPence || (Number(item.pricePence || 0) * Number(item.quantity || 0))));
+          const amount = money(oosPaidForItem(order, item).paidPence);
           return [{ text: `${formatOrderItem(item)} · ${amount}`, callback_data: `oos_item_${orderId}_${index}` }];
         });
         buttons.push([{ text: "⬅️ Cancel", callback_data: "admin_orders_home" }]);
@@ -10599,8 +10616,8 @@ Customers can no longer use the store-wide promo code.`,
         const order = orders.get(orderId);
         const item = order?.items?.[index];
         if (!order || !item) return safeSendMessage(chatId, "Item not found.");
-        const amountPence = Number(item.lineTotalPence || (Number(item.pricePence || 0) * Number(item.quantity || 0)));
-        const amount = money(amountPence);
+        const { listPence, paidPence } = oosPaidForItem(order, item);
+        const amount = money(paidPence);
         const line = formatOrderItem(item);
         if (order.telegramId) {
           await safeSendMessage(
@@ -10616,7 +10633,7 @@ Customers can no longer use the store-wide promo code.`,
             }
           );
         }
-        return safeSendMessage(chatId, `✅ Sent to customer on #${orderId}.\n\n${line}\nCredit: ${amount}`);
+        return safeSendMessage(chatId, `✅ Sent to customer on #${orderId}.\n\n${line}\nCredit: ${amount}${paidPence !== listPence ? ` (what they paid; full price ${money(listPence)})` : ""}`);
       }
 
       if (data.startsWith("oos_credit_") || data.startsWith("oos_swap_")) {
@@ -10627,7 +10644,7 @@ Customers can no longer use the store-wide promo code.`,
         const order = orders.get(orderId);
         if (!order) return;
         const item = order.items?.[index];
-        const amountPence = Number(item?.lineTotalPence || (Number(item?.pricePence || 0) * Number(item?.quantity || 0)));
+        const amountPence = item ? oosPaidForItem(order, item).paidPence : 0;
         const line = item ? formatOrderItem(item) : "the item";
         const choice = kind === "credit" ? "store credit" : "a swap for something similar";
         await notifyAdmins(`📦 OUT OF STOCK CHOICE\n\nOrder #${orderId}\n${order.customerName}\nItem: ${line}\nAmount: ${money(amountPence)}\nCustomer chose: ${choice}`);
