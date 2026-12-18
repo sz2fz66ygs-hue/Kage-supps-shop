@@ -10575,21 +10575,75 @@ Customers can no longer use the store-wide promo code.`,
       }
 
       /* OUT OF STOCK OFFER */
+      // Admin: pick the item, then how many of it are out of stock (1, 2 …
+      // or all). The customer is offered store credit for exactly those
+      // units at the price they paid for the item, or a swap.
 
-      if (data.startsWith("oos_") && !data.startsWith("oos_item_") && !data.startsWith("oos_credit_") && !data.startsWith("oos_swap_")) {
+      const oosUnitPence = item => {
+        const qty = Number(item?.quantity || 0);
+        const unit = Number(item?.pricePence);
+        if (Number.isFinite(unit) && unit >= 0) return unit;
+        return qty > 0 ? Math.round(Number(item?.lineTotalPence || 0) / qty) : 0;
+      };
+      const oosLine = (item, count) => formatOrderItem({ ...item, quantity: count });
+
+      if (data.startsWith("oos_") && !data.startsWith("oos_item_") && !data.startsWith("oos_qty_") && !data.startsWith("oos_credit_") && !data.startsWith("oos_swap_")) {
         if (!isAdmin(q.from?.id)) return;
         const orderId = Number(data.replace("oos_", ""));
         const order = orders.get(orderId);
         if (!order) return safeSendMessage(chatId, "Order not found.");
         const buttons = (order.items || []).map((item, index) => {
-          const amount = money(Number(item.lineTotalPence || (Number(item.pricePence || 0) * Number(item.quantity || 0))));
-          return [{ text: `${formatOrderItem(item)} · ${amount}`, callback_data: `oos_item_${orderId}_${index}` }];
+          const qty = Number(item.quantity || 0);
+          return [{ text: `${formatOrderItem(item)} · ${money(oosUnitPence(item) * qty)}`, callback_data: `oos_item_${orderId}_${index}` }];
         });
         buttons.push([{ text: "⬅️ Cancel", callback_data: "admin_orders_home" }]);
         return safeSendMessage(chatId, `🚫 Which item is out of stock on #${orderId}?`, {
           reply_markup: { inline_keyboard: buttons }
         });
       }
+
+      // How many of the item are out of stock?
+      const oosSendOffer = async (order, index, count) => {
+        const item = order.items[index];
+        const qty = Number(item.quantity || 0);
+        const n = Math.max(1, Math.min(qty || 1, count));
+        const amountPence = oosUnitPence(item) * n;
+        const amount = money(amountPence);
+        const line = oosLine(item, n);
+        order.outOfStock = [
+          ...(Array.isArray(order.outOfStock) ? order.outOfStock : []).filter(entry => entry.index !== index),
+          { index, count: n, creditPence: amountPence, offeredAt: new Date().toISOString() }
+        ];
+        saveOrder(order);
+        let sent = false;
+        if (order.telegramId) {
+          sent = Boolean(await safeSendMessage(
+            order.telegramId,
+            `⚠️ Order #${order.orderId}\n\nSorry — ${n === qty ? "this is" : `${n} of your ${qty} ${n === 1 ? "is" : "are"}`} out of stock:\n\n${line}\n\nStore credit for this would be ${amount}.\n\nWould you like the store credit, or a swap for something similar?`,
+            {
+              reply_markup: {
+                inline_keyboard: [
+                  [{ text: `💳 Store credit ${amount}`, callback_data: `oos_credit_${order.orderId}_${index}_${n}` }],
+                  [{ text: "🔄 Swap for similar", callback_data: `oos_swap_${order.orderId}_${index}_${n}` }]
+                ]
+              }
+            }
+          ));
+        }
+        const others = (order.items || []).length > 1;
+        return safeSendMessage(
+          chatId,
+          `${sent ? "✅ Sent to customer" : "⚠️ Not sent: no Telegram account on this order. Contact the customer yourself"} on #${order.orderId}.\n\nOut of stock: ${line}\nCredit: ${amount}`,
+          {
+            reply_markup: {
+              inline_keyboard: [
+                ...(others ? [[{ text: "🚫 Another item on this order", callback_data: `oos_${order.orderId}` }]] : []),
+                [{ text: "⬅️ Orders", callback_data: "admin_orders_home" }]
+              ]
+            }
+          }
+        );
+      };
 
       if (data.startsWith("oos_item_")) {
         if (!isAdmin(q.from?.id)) return;
@@ -10599,24 +10653,26 @@ Customers can no longer use the store-wide promo code.`,
         const order = orders.get(orderId);
         const item = order?.items?.[index];
         if (!order || !item) return safeSendMessage(chatId, "Item not found.");
-        const amountPence = Number(item.lineTotalPence || (Number(item.pricePence || 0) * Number(item.quantity || 0)));
-        const amount = money(amountPence);
-        const line = formatOrderItem(item);
-        if (order.telegramId) {
-          await safeSendMessage(
-            order.telegramId,
-            `⚠️ Order #${order.orderId}\n\nSorry — this is out of stock:\n\n${line}\n\nStore credit for this would be ${amount}.\n\nWould you like the store credit, or a swap for something similar?`,
-            {
-              reply_markup: {
-                inline_keyboard: [
-                  [{ text: `💳 Store credit ${amount}`, callback_data: `oos_credit_${orderId}_${index}` }],
-                  [{ text: "🔄 Swap for similar", callback_data: `oos_swap_${orderId}_${index}` }]
-                ]
-              }
-            }
-          );
+        const qty = Number(item.quantity || 0);
+        if (qty <= 1) return oosSendOffer(order, index, 1);
+        const unit = oosUnitPence(item);
+        const buttons = [];
+        for (let n = 1; n <= qty; n += 1) {
+          buttons.push([{ text: `${n === qty ? `All ${qty}` : `${n} of ${qty}`} · ${money(unit * n)}`, callback_data: `oos_qty_${orderId}_${index}_${n}` }]);
         }
-        return safeSendMessage(chatId, `✅ Sent to customer on #${orderId}.\n\n${line}\nCredit: ${amount}`);
+        buttons.push([{ text: "⬅️ Back", callback_data: `oos_${orderId}` }]);
+        return safeSendMessage(chatId, `🚫 How many are out of stock?\n\n${formatOrderItem(item)} on #${orderId}\n${money(unit)} each`, {
+          reply_markup: { inline_keyboard: buttons }
+        });
+      }
+
+      if (data.startsWith("oos_qty_")) {
+        if (!isAdmin(q.from?.id)) return;
+        const parts = data.split("_");
+        const order = orders.get(Number(parts[2]));
+        const index = Number(parts[3]);
+        if (!order || !order.items?.[index]) return safeSendMessage(chatId, "Item not found.");
+        return oosSendOffer(order, index, Number(parts[4]));
       }
 
       if (data.startsWith("oos_credit_") || data.startsWith("oos_swap_")) {
@@ -10627,8 +10683,10 @@ Customers can no longer use the store-wide promo code.`,
         const order = orders.get(orderId);
         if (!order) return;
         const item = order.items?.[index];
-        const amountPence = Number(item?.lineTotalPence || (Number(item?.pricePence || 0) * Number(item?.quantity || 0)));
-        const line = item ? formatOrderItem(item) : "the item";
+        // Offers sent before the count was added covered the whole line.
+        const count = Number(parts[4]) || Number(item?.quantity || 0);
+        const amountPence = item ? oosUnitPence(item) * count : 0;
+        const line = item ? oosLine(item, count) : "the item";
         const choice = kind === "credit" ? "store credit" : "a swap for something similar";
         await notifyAdmins(`📦 OUT OF STOCK CHOICE\n\nOrder #${orderId}\n${order.customerName}\nItem: ${line}\nAmount: ${money(amountPence)}\nCustomer chose: ${choice}`);
         return safeSendMessage(chatId, `Thanks — we've noted you want ${choice} for ${line}. We'll sort it shortly.`);
