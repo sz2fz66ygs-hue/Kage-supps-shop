@@ -3461,6 +3461,67 @@ if (getMetaValue("fix:rc_delivery_2026_12_19") !== "done") {
   setMetaValue("fix:rc_delivery_2026_12_19", "done");
 }
 
+/* Pharma delivery 19 Dec 2026 (second photo), added on top of live stock,
+   plus four new products (£6; Indapamide SR £5). */
+if (getMetaValue("fix:pharma_delivery2_2026_12_19") !== "done") {
+  const byId = new Map(products.map(product => [Number(product.id), product]));
+  const report = [];
+  const ADD = [
+    [234, 20],  // Clonidine 0.1mg (1 box of 5 x 4 x 10)
+    [179, 20],  // Clomid 50mg (2 boxes of 10 x 10)
+    [175, 20],  // Arimidex (anastrozole) 1mg (2 boxes)
+    [184, 20],  // Raloxifene 60mg (2 boxes)
+    [165, 20],  // Ezetimibe 10mg (2 boxes)
+    [235, 20],  // Glutathione 500mg tablets (2 boxes of 10 x 1 x 10)
+    [223, 2],   // Novorapid pens
+    [222, 2],   // Lispro pens
+    [214, 14],  // Amoxicillin 500mg
+    [218, 20]   // Diclofenac 50mg
+  ];
+  for (const [id, add] of ADD) {
+    const product = byId.get(id);
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(getInventoryStmt.get(id)?.stock || 0);
+    const after = before + add;
+    setInventoryStmt.run(id, after);
+    product.stock = after;
+    product.purchasable = true;
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} + ${add} = ${after}`);
+  }
+  const NEW = [
+    { name: "Hydrochlorothiazide", subtitle: "25mg • 10 tablets per strip", section: "Cardiovascular", stock: 20 },
+    { name: "Indapamide SR", subtitle: "1.5mg • 10 tablets per strip", section: "Cardiovascular", stock: 20, pricePence: 500 },
+    { name: "Ivabradine", subtitle: "5mg • 10 tablets per strip", section: "Cardiovascular", stock: 20 },
+    { name: "Naltrexone", subtitle: "3mg per capsule • 10 capsules per strip", section: "Other Pharma", stock: 20 }
+  ];
+  for (const item of NEW) {
+    const strength = item.subtitle.split(/[ •]/)[0].toLowerCase();
+    const existing = products.find(product =>
+      String(product.name).toLowerCase() === item.name.toLowerCase() &&
+      String(product.subtitle || "").toLowerCase().startsWith(strength));
+    if (existing) {
+      const before = Number(getInventoryStmt.get(Number(existing.id))?.stock || 0);
+      setInventoryStmt.run(Number(existing.id), before + item.stock);
+      existing.stock = before + item.stock;
+      existing.purchasable = true;
+      report.push(`#${existing.id} ${item.name}: already in the shop, ${before} + ${item.stock} = ${before + item.stock}`);
+      continue;
+    }
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = tidyProduct({ id, name: item.name, subtitle: item.subtitle, category: "Pharma", section: item.section, pricePence: item.pricePence || 600, stock: item.stock, unit: "items", purchasable: true });
+    products.push(product);
+    setInventoryStmt.run(id, item.stock);
+    report.push(`Added #${id} ${item.name} (${product.subtitle}) £${(product.pricePence / 100).toFixed(2)}, stock ${item.stock}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma delivery 19 Dec 2026 (2nd):\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_delivery2_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
