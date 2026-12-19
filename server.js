@@ -3263,6 +3263,60 @@ if (getMetaValue("fix:stock_delivery_2026_12_19") !== "done") {
   setMetaValue("fix:stock_delivery_2026_12_19", "done");
 }
 
+// One-off: peptide stock count of 19 Dec 2026. These are the totals on the
+// shelf. Units already set aside for paid orders that haven't been posted
+// are still on the shelf, so they're taken off each count (unpaid orders'
+// holds are handled separately, as always).
+if (getMetaValue("fix:peps_count_2026_12_19") !== "done") {
+  const ON_SHELF = {
+    144: 9,    // KPV 10mg
+    142: 17,   // BPC-157 10mg
+    155: 6,    // Tirzepatide 10mg
+    156: 5,    // Tirzepatide 20mg
+    145: 10,   // Snap-8 10mg
+    143: 8,    // DSIP 10mg
+    154: 7,    // MOTS-C 20mg
+    147: 20,   // Glutathione 1500mg
+    146: 30,   // Glutathione 600mg
+    148: 9,    // Cagri 5mg
+    149: 20,   // Cagri 10mg
+    153: 9,    // Retatrutide 15mg
+    152: 12,   // Retatrutide 20mg
+    150: 9,    // Retatrutide 30mg
+    159: 27,   // BAC Water 10ml
+    157: 16,   // GHK-Cu 100mg
+    158: 15    // MT2 10mg
+  };
+  const carnitine = products.find(product => String(product.name).toLowerCase() === "l-carnitine");
+  if (carnitine) ON_SHELF[carnitine.id] = 20;   // L-Carnitine 600mg
+
+  const notSent = order => order.paymentStatus === "paid" && order.stockDeducted &&
+    !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+  const setAside = new Map();
+  for (const order of orders.values()) {
+    if (!notSent(order)) continue;
+    for (const item of order.items || []) {
+      setAside.set(Number(item.id), (setAside.get(Number(item.id)) || 0) + Number(item.quantity || 0));
+    }
+  }
+
+  const report = [];
+  for (const [id, shelf] of Object.entries(ON_SHELF)) {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(getInventoryStmt.get(Number(id))?.stock || 0);
+    const held = setAside.get(Number(id)) || 0;
+    const after = Math.max(0, shelf - held);
+    setInventoryStmt.run(Number(id), after);
+    product.stock = after;
+    if (after > 0) product.purchasable = true;
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} → ${after}${held ? ` (${shelf} on shelf, ${held} for paid orders not yet sent)` : ""}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Peptide count 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:peps_count_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
