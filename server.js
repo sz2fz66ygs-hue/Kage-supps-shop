@@ -3420,6 +3420,28 @@ if (getMetaValue("fix:pharma_single_450_2026_12_19") !== "done") {
   setMetaValue("fix:pharma_single_450_2026_12_19", "done");
 }
 
+/* Clenbuterol correction (19 Dec 2026): the delivery was 10 strips of 10, not
+   a tub. Undo the +1 tub and add 10 strips. */
+if (getMetaValue("fix:clen_strips_2026_12_19") !== "done") {
+  const byId = new Map(products.map(product => [Number(product.id), product]));
+  const report = [];
+  const change = (id, delta) => {
+    const product = byId.get(id);
+    if (!product) { report.push(`#${id}: not found, skipped`); return; }
+    const before = Number(getInventoryStmt.get(id)?.stock || 0);
+    const after = Math.max(0, before + delta);
+    setInventoryStmt.run(id, after);
+    product.stock = after;
+    if (after > 0) product.purchasable = true;
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "")}: ${before} → ${after}`);
+  };
+  change(236, -1);  // tub
+  change(178, 10);  // strips
+  try { saveProductsFile(); } catch {}
+  console.log(`Clenbuterol correction 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:clen_strips_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
