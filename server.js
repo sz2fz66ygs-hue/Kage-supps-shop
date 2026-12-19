@@ -3207,6 +3207,191 @@ if (getMetaValue("fix:min_order_25") !== "done") {
   }
 }
 
+// One-off: stock delivery of 19 Dec 2026 (from the photos, less what the
+// 2 Dec delivery already added, plus the extras). Added on top of live stock.
+if (getMetaValue("fix:stock_delivery_2026_12_19") !== "done") {
+  const report = [];
+  const findProduct = (name, subtitleStart) => products.find(product =>
+    String(product.name).toLowerCase() === name.toLowerCase() &&
+    String(product.subtitle || "").toLowerCase().startsWith(subtitleStart.toLowerCase()));
+  const addStock = (product, add, label, fields = {}) => {
+    if (!product) { report.push(`${label}: not found, skipped`); return; }
+    const before = Number(getInventoryStmt.get(Number(product.id))?.stock || 0);
+    const after = before + add;
+    setInventoryStmt.run(Number(product.id), after);
+    product.stock = after;
+    Object.assign(product, fields);
+    if (after > 0) product.purchasable = true;
+    report.push(`#${product.id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} + ${add} = ${after}`);
+  };
+
+  addStock(productsById.get(212), 30, "Oral Minoxidil 5mg");          // 1 box from photo + 2 extra boxes
+  addStock(findProduct("Memantine", "5mg"), 20, "Memantine 5mg");
+  addStock(productsById.get(188), 20, "Melatonin 60mg");
+  addStock(productsById.get(189), 2, "Melatonin 10mg");               // extra 2
+  addStock(productsById.get(175), 25, "Anastrozole (Arimidex) 1mg");  // 20 + 5 extra
+  addStock(productsById.get(163), 25, "Eplerenone 25mg");             // 20 + 5 extra
+  addStock(productsById.get(229), 5, "Eperisone 50mg", { subtitle: "50mg • 10 tablets per strip" });
+  addStock(productsById.get(187), 16, "Lemborexant 5mg");             // 8 boxes × 2 strips of 14
+  addStock(productsById.get(186), 8, "Lemborexant 10mg");             // 4 boxes × 2 strips of 14
+  addStock(productsById.get(236), 1, "Clenbuterol 40mcg tub");
+  addStock(findProduct("Accutane", "20mg"), 10, "Accutane 20mg");
+  addStock(productsById.get(203), 10, "Accutane 10mg");
+  addStock(productsById.get(240), 10, "Yohimbine 5mg");
+  addStock(productsById.get(233), 5, "Ketotifen 1mg");
+
+  // New: Bempedoic Acid 180mg, £6, 10 strips.
+  const bempedoic = { name: "Bempedoic Acid", subtitle: "180mg • 10 tablets per strip", category: "Pharma", section: "Cardiovascular", pricePence: 600 };
+  const existing = findProduct(bempedoic.name, "180mg");
+  if (existing) {
+    addStock(existing, 10, "Bempedoic Acid 180mg", { pricePence: bempedoic.pricePence });
+  } else {
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, ...bempedoic, stock: 10, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, 10);
+    report.push(`Added #${id} Bempedoic Acid 180mg £6.00, stock 10`);
+  }
+
+  try { saveProductsFile(); } catch {}
+  console.log(`Stock delivery 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:stock_delivery_2026_12_19", "done");
+}
+
+// One-off: peptide stock count of 19 Dec 2026. These are the totals on the
+// shelf. Units already set aside for paid orders that haven't been posted
+// are still on the shelf, so they're taken off each count (unpaid orders'
+// holds are handled separately, as always).
+if (getMetaValue("fix:peps_count_2026_12_19") !== "done") {
+  const ON_SHELF = {
+    144: 9,    // KPV 10mg
+    142: 17,   // BPC-157 10mg
+    155: 6,    // Tirzepatide 10mg
+    156: 5,    // Tirzepatide 20mg
+    145: 10,   // Snap-8 10mg
+    143: 8,    // DSIP 10mg
+    154: 7,    // MOTS-C 20mg
+    147: 20,   // Glutathione 1500mg
+    146: 30,   // Glutathione 600mg
+    148: 9,    // Cagri 5mg
+    149: 20,   // Cagri 10mg
+    153: 9,    // Retatrutide 15mg
+    152: 12,   // Retatrutide 20mg
+    150: 9,    // Retatrutide 30mg
+    159: 27,   // BAC Water 10ml
+    157: 16,   // GHK-Cu 100mg
+    158: 15    // MT2 10mg
+  };
+  const carnitine = products.find(product => String(product.name).toLowerCase() === "l-carnitine");
+  if (carnitine) ON_SHELF[carnitine.id] = 20;   // L-Carnitine 600mg
+
+  const notSent = order => order.paymentStatus === "paid" && order.stockDeducted &&
+    !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus);
+  const setAside = new Map();
+  for (const order of orders.values()) {
+    if (!notSent(order)) continue;
+    for (const item of order.items || []) {
+      setAside.set(Number(item.id), (setAside.get(Number(item.id)) || 0) + Number(item.quantity || 0));
+    }
+  }
+
+  const report = [];
+  for (const [id, shelf] of Object.entries(ON_SHELF)) {
+    const product = productsById.get(Number(id));
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(getInventoryStmt.get(Number(id))?.stock || 0);
+    const held = setAside.get(Number(id)) || 0;
+    const after = Math.max(0, shelf - held);
+    setInventoryStmt.run(Number(id), after);
+    product.stock = after;
+    if (after > 0) product.purchasable = true;
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} → ${after}${held ? ` (${shelf} on shelf, ${held} for paid orders not yet sent)` : ""}`);
+  }
+  // New: CBL-514, 20 × 10mg at £40 and 10 × 20mg at £70.
+  for (const entry of [
+    { name: "CBL-514", subtitle: "10mg vial", pricePence: 4000, stock: 20 },
+    { name: "CBL-514", subtitle: "20mg vial", pricePence: 7000, stock: 10 }
+  ]) {
+    const existing = products.find(product =>
+      String(product.name).toLowerCase() === entry.name.toLowerCase() &&
+      String(product.subtitle || "").toLowerCase() === entry.subtitle.toLowerCase());
+    if (existing) {
+      setInventoryStmt.run(Number(existing.id), entry.stock);
+      Object.assign(existing, { pricePence: entry.pricePence, stock: entry.stock, purchasable: true });
+      promotionsApi.clearPriceOverride(Number(existing.id));
+      report.push(`#${existing.id} CBL-514 ${entry.subtitle}: set to ${entry.stock}, £${entry.pricePence / 100}`);
+      continue;
+    }
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, name: entry.name, subtitle: entry.subtitle, category: "Peps", section: "Metabolic Research",
+      pricePence: entry.pricePence, stock: entry.stock, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, entry.stock);
+    report.push(`Added #${id} CBL-514 ${entry.subtitle} £${entry.pricePence / 100}, stock ${entry.stock}`);
+  }
+
+  try { saveProductsFile(); } catch {}
+  console.log(`Peptide count 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:peps_count_2026_12_19", "done");
+}
+
+// One-off: Pharma prices of 19 Dec 2026. Products with two strengths:
+// lowest £4.50, higher £6.50 (not Lemborexant or Cialis). Melatonin and
+// Oral Minoxidil have their own three-step prices; creams and the shampoo
+// are set individually, as are Doxycycline and Amoxicillin (£5). Other
+// single-strength products are unchanged. Admin
+// price overrides on these are cleared so the new price shows.
+if (getMetaValue("fix:pharma_prices_2026_12_19") !== "done") {
+  const byNameStrength = (name, strength) => products.find(product =>
+    String(product.name).toLowerCase() === name.toLowerCase() &&
+    String(product.subtitle || "").toLowerCase().startsWith(strength.toLowerCase()));
+  const LOW = 450, HIGH = 650;
+  const NEW_PRICES = [
+    ["Eplerenone", "25mg", LOW], ["Eplerenone", "50mg", HIGH],
+    ["Rosuvastatin", "10mg", LOW], ["Rosuvastatin", "40mg", HIGH],
+    ["Ursodec", "150mg", LOW], ["Ursodec", "300mg", HIGH],
+    ["Accutane", "10mg", LOW], ["Accutane", "20mg", HIGH],
+    ["Cabergoline", "0.25mg", LOW], ["Cabergoline", "0.5mg", HIGH],
+    ["Empagliflozin", "10mg", LOW], ["Empagliflozin", "25mg", HIGH],
+    ["Imeglimin", "500mg", LOW], ["Imeglimin", "1000mg", HIGH],
+    ["Yohimbine", "5mg", LOW], ["Yohimbine", "10mg", HIGH],
+    ["Armodafinil", "150mg", LOW], ["Armodafinil", "250mg", HIGH],
+    ["Memantine", "5mg", LOW], ["Memantine", "10mg", HIGH],
+    ["Pregabalin", "150mg", LOW], ["Pregabalin", "300mg", HIGH],
+    ["Tapentadol", "50mg", LOW], ["Tapentadol", "100mg", HIGH],
+    ["Trazodone", "25mg", LOW], ["Trazodone", "50mg", HIGH],
+    ["Melatonin", "10mg", 450], ["Melatonin", "20mg", 600], ["Melatonin", "60mg", 700],
+    ["Oral Minoxidil", "2.5mg", 400], ["Oral Minoxidil", "5mg", 500], ["Oral Minoxidil", "10mg", 600],
+    ["Isotretinoin cream", "0.025%", 500], ["Isotretinoin cream", "0.05%", 600], ["Isotretinoin cream", "0.1%", 700],
+    ["Ketoconazole", "2%", 800],
+    ["Minoxidil", "10%", 1500],
+    ["Doxycycline", "100mg", 500],
+    ["Amoxicillin", "500mg", 500]
+  ];
+  const report = [];
+  for (const [name, strength, pricePence] of NEW_PRICES) {
+    const product = byNameStrength(name, strength);
+    if (!product) { report.push(`${name} ${strength}: not found, skipped`); continue; }
+    const before = Number(promotionsApi.getPriceOverride(Number(product.id)) ?? product.pricePence);
+    product.pricePence = pricePence;
+    promotionsApi.clearPriceOverride(Number(product.id));
+    report.push(`#${product.id} ${name} ${strength}: £${(before / 100).toFixed(2)} → £${(pricePence / 100).toFixed(2)}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma prices 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_prices_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
