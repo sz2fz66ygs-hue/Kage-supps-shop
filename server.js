@@ -3442,6 +3442,25 @@ if (getMetaValue("fix:clen_strips_2026_12_19") !== "done") {
   setMetaValue("fix:clen_strips_2026_12_19", "done");
 }
 
+/* Research compounds delivery (19 Dec 2026): added on top of live stock. */
+if (getMetaValue("fix:rc_delivery_2026_12_19") !== "done") {
+  const byId = new Map(products.map(product => [Number(product.id), product]));
+  const report = [];
+  for (const [id, add] of [[130, 19], [132, 10]]) {  // SLU-PP-332 × BAM-15, ATX-304
+    const product = byId.get(id);
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(getInventoryStmt.get(id)?.stock || 0);
+    const after = before + add;
+    setInventoryStmt.run(id, after);
+    product.stock = after;
+    product.purchasable = true;
+    report.push(`#${id} ${product.name}: ${before} + ${add} = ${after}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Research compounds delivery 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:rc_delivery_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
