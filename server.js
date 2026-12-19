@@ -3345,6 +3345,50 @@ if (getMetaValue("fix:peps_count_2026_12_19") !== "done") {
   setMetaValue("fix:peps_count_2026_12_19", "done");
 }
 
+// One-off: Pharma prices of 19 Dec 2026. Products with two strengths:
+// lowest £4.50, higher £6.50 (not Lemborexant or Cialis). Melatonin and
+// Oral Minoxidil have their own three-step prices; creams and the shampoo
+// are set individually. Single-strength products are unchanged. Admin
+// price overrides on these are cleared so the new price shows.
+if (getMetaValue("fix:pharma_prices_2026_12_19") !== "done") {
+  const byNameStrength = (name, strength) => products.find(product =>
+    String(product.name).toLowerCase() === name.toLowerCase() &&
+    String(product.subtitle || "").toLowerCase().startsWith(strength.toLowerCase()));
+  const LOW = 450, HIGH = 650;
+  const NEW_PRICES = [
+    ["Eplerenone", "25mg", LOW], ["Eplerenone", "50mg", HIGH],
+    ["Rosuvastatin", "10mg", LOW], ["Rosuvastatin", "40mg", HIGH],
+    ["Ursodec", "150mg", LOW], ["Ursodec", "300mg", HIGH],
+    ["Accutane", "10mg", LOW], ["Accutane", "20mg", HIGH],
+    ["Cabergoline", "0.25mg", LOW], ["Cabergoline", "0.5mg", HIGH],
+    ["Empagliflozin", "10mg", LOW], ["Empagliflozin", "25mg", HIGH],
+    ["Imeglimin", "500mg", LOW], ["Imeglimin", "1000mg", HIGH],
+    ["Yohimbine", "5mg", LOW], ["Yohimbine", "10mg", HIGH],
+    ["Armodafinil", "150mg", LOW], ["Armodafinil", "250mg", HIGH],
+    ["Memantine", "5mg", LOW], ["Memantine", "10mg", HIGH],
+    ["Pregabalin", "150mg", LOW], ["Pregabalin", "300mg", HIGH],
+    ["Tapentadol", "50mg", LOW], ["Tapentadol", "100mg", HIGH],
+    ["Trazodone", "25mg", LOW], ["Trazodone", "50mg", HIGH],
+    ["Melatonin", "10mg", 450], ["Melatonin", "20mg", 600], ["Melatonin", "60mg", 700],
+    ["Oral Minoxidil", "2.5mg", 400], ["Oral Minoxidil", "5mg", 500], ["Oral Minoxidil", "10mg", 600],
+    ["Isotretinoin cream", "0.025%", 500], ["Isotretinoin cream", "0.05%", 600], ["Isotretinoin cream", "0.1%", 700],
+    ["Ketoconazole", "2%", 800],
+    ["Minoxidil", "10%", 1500]
+  ];
+  const report = [];
+  for (const [name, strength, pricePence] of NEW_PRICES) {
+    const product = byNameStrength(name, strength);
+    if (!product) { report.push(`${name} ${strength}: not found, skipped`); continue; }
+    const before = Number(promotionsApi.getPriceOverride(Number(product.id)) ?? product.pricePence);
+    product.pricePence = pricePence;
+    promotionsApi.clearPriceOverride(Number(product.id));
+    report.push(`#${product.id} ${name} ${strength}: £${(before / 100).toFixed(2)} → £${(pricePence / 100).toFixed(2)}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma prices 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_prices_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
