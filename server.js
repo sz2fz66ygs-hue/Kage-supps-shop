@@ -3522,6 +3522,18 @@ if (getMetaValue("fix:pharma_delivery2_2026_12_19") !== "done") {
   setMetaValue("fix:pharma_delivery2_2026_12_19", "done");
 }
 
+/* Naltrexone 3mg (low-dose) belongs under Pharma › Pain. */
+if (getMetaValue("fix:naltrexone_section_pain") !== "done") {
+  const naltrexone = products.find(product => String(product.name).toLowerCase() === "naltrexone");
+  if (naltrexone) {
+    const before = naltrexone.section;
+    naltrexone.section = "Pain";
+    try { saveProductsFile(); } catch {}
+    console.log(`Naltrexone #${naltrexone.id}: section ${before} → Pain`);
+  }
+  setMetaValue("fix:naltrexone_section_pain", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
