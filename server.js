@@ -3348,7 +3348,8 @@ if (getMetaValue("fix:peps_count_2026_12_19") !== "done") {
 // One-off: Pharma prices of 19 Dec 2026. Products with two strengths:
 // lowest £4.50, higher £6.50 (not Lemborexant or Cialis). Melatonin and
 // Oral Minoxidil have their own three-step prices; creams and the shampoo
-// are set individually. Single-strength products are unchanged. Admin
+// are set individually, as are Doxycycline and Amoxicillin (£5). Other
+// single-strength products are unchanged. Admin
 // price overrides on these are cleared so the new price shows.
 if (getMetaValue("fix:pharma_prices_2026_12_19") !== "done") {
   const byNameStrength = (name, strength) => products.find(product =>
@@ -3373,7 +3374,9 @@ if (getMetaValue("fix:pharma_prices_2026_12_19") !== "done") {
     ["Oral Minoxidil", "2.5mg", 400], ["Oral Minoxidil", "5mg", 500], ["Oral Minoxidil", "10mg", 600],
     ["Isotretinoin cream", "0.025%", 500], ["Isotretinoin cream", "0.05%", 600], ["Isotretinoin cream", "0.1%", 700],
     ["Ketoconazole", "2%", 800],
-    ["Minoxidil", "10%", 1500]
+    ["Minoxidil", "10%", 1500],
+    ["Doxycycline", "100mg", 500],
+    ["Amoxicillin", "500mg", 500]
   ];
   const report = [];
   for (const [name, strength, pricePence] of NEW_PRICES) {
