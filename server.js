@@ -3312,6 +3312,34 @@ if (getMetaValue("fix:peps_count_2026_12_19") !== "done") {
     if (after > 0) product.purchasable = true;
     report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} → ${after}${held ? ` (${shelf} on shelf, ${held} for paid orders not yet sent)` : ""}`);
   }
+  // New: CBL-514, 20 × 10mg at £40 and 10 × 20mg at £70.
+  for (const entry of [
+    { name: "CBL-514", subtitle: "10mg vial", pricePence: 4000, stock: 20 },
+    { name: "CBL-514", subtitle: "20mg vial", pricePence: 7000, stock: 10 }
+  ]) {
+    const existing = products.find(product =>
+      String(product.name).toLowerCase() === entry.name.toLowerCase() &&
+      String(product.subtitle || "").toLowerCase() === entry.subtitle.toLowerCase());
+    if (existing) {
+      setInventoryStmt.run(Number(existing.id), entry.stock);
+      Object.assign(existing, { pricePence: entry.pricePence, stock: entry.stock, purchasable: true });
+      promotionsApi.clearPriceOverride(Number(existing.id));
+      report.push(`#${existing.id} CBL-514 ${entry.subtitle}: set to ${entry.stock}, £${entry.pricePence / 100}`);
+      continue;
+    }
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, name: entry.name, subtitle: entry.subtitle, category: "Peps", section: "Metabolic Research",
+      pricePence: entry.pricePence, stock: entry.stock, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, entry.stock);
+    report.push(`Added #${id} CBL-514 ${entry.subtitle} £${entry.pricePence / 100}, stock ${entry.stock}`);
+  }
+
   try { saveProductsFile(); } catch {}
   console.log(`Peptide count 19 Dec 2026:\n  ${report.join("\n  ")}`);
   setMetaValue("fix:peps_count_2026_12_19", "done");
