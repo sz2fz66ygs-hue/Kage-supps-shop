@@ -3392,6 +3392,56 @@ if (getMetaValue("fix:pharma_prices_2026_12_19") !== "done") {
   setMetaValue("fix:pharma_prices_2026_12_19", "done");
 }
 
+/* Single-strength Pharma tablet strips → £4.50 (19 Dec 2026). Products sold in
+   more than one strength keep their own prices. Creams, shampoo, topical
+   Minoxidil, insulin pens and tubs are not strips and are left alone, as are
+   the strip prices the owner set individually (Doxycycline, Amoxicillin,
+   Bempedoic Acid). */
+if (getMetaValue("fix:pharma_single_450_2026_12_19") !== "done") {
+  const KEEP = new Set(["doxycycline", "amoxicillin", "bempedoic acid"]);
+  const pharma = products.filter(product => String(product.category || "").toLowerCase() === "pharma");
+  const nameCount = new Map();
+  for (const product of pharma) {
+    const key = String(product.name).toLowerCase();
+    nameCount.set(key, (nameCount.get(key) || 0) + 1);
+  }
+  const report = [];
+  for (const product of pharma) {
+    const key = String(product.name).toLowerCase();
+    if (nameCount.get(key) !== 1 || KEEP.has(key)) continue;
+    if (!/tablets per strip/i.test(String(product.subtitle || ""))) continue;
+    const before = Number(promotionsApi.getPriceOverride(Number(product.id)) ?? product.pricePence);
+    product.pricePence = 450;
+    promotionsApi.clearPriceOverride(Number(product.id));
+    if (before !== 450) report.push(`#${product.id} ${product.name} ${String(product.subtitle).split(" •")[0]}: £${(before / 100).toFixed(2)} → £4.50`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pharma single-strength £4.50, 19 Dec 2026 (${report.length} changed):\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pharma_single_450_2026_12_19", "done");
+}
+
+/* Clenbuterol correction (19 Dec 2026): the delivery was 10 strips of 10, not
+   a tub. Undo the +1 tub and add 10 strips. */
+if (getMetaValue("fix:clen_strips_2026_12_19") !== "done") {
+  const byId = new Map(products.map(product => [Number(product.id), product]));
+  const report = [];
+  const change = (id, delta) => {
+    const product = byId.get(id);
+    if (!product) { report.push(`#${id}: not found, skipped`); return; }
+    const before = Number(getInventoryStmt.get(id)?.stock || 0);
+    const after = Math.max(0, before + delta);
+    setInventoryStmt.run(id, after);
+    product.stock = after;
+    if (after > 0) product.purchasable = true;
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "")}: ${before} → ${after}`);
+  };
+  change(236, -1);  // tub
+  change(178, 10);  // strips
+  try { saveProductsFile(); } catch {}
+  console.log(`Clenbuterol correction 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:clen_strips_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
