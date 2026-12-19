@@ -3207,6 +3207,62 @@ if (getMetaValue("fix:min_order_25") !== "done") {
   }
 }
 
+// One-off: stock delivery of 19 Dec 2026 (from the photos, less what the
+// 2 Dec delivery already added, plus the extras). Added on top of live stock.
+if (getMetaValue("fix:stock_delivery_2026_12_19") !== "done") {
+  const report = [];
+  const findProduct = (name, subtitleStart) => products.find(product =>
+    String(product.name).toLowerCase() === name.toLowerCase() &&
+    String(product.subtitle || "").toLowerCase().startsWith(subtitleStart.toLowerCase()));
+  const addStock = (product, add, label, fields = {}) => {
+    if (!product) { report.push(`${label}: not found, skipped`); return; }
+    const before = Number(getInventoryStmt.get(Number(product.id))?.stock || 0);
+    const after = before + add;
+    setInventoryStmt.run(Number(product.id), after);
+    product.stock = after;
+    Object.assign(product, fields);
+    if (after > 0) product.purchasable = true;
+    report.push(`#${product.id} ${product.name} ${String(product.subtitle || "").split(" • ")[0]}: ${before} + ${add} = ${after}`);
+  };
+
+  addStock(productsById.get(212), 30, "Oral Minoxidil 5mg");          // 1 box from photo + 2 extra boxes
+  addStock(findProduct("Memantine", "5mg"), 20, "Memantine 5mg");
+  addStock(productsById.get(188), 20, "Melatonin 60mg");
+  addStock(productsById.get(189), 2, "Melatonin 10mg");               // extra 2
+  addStock(productsById.get(175), 25, "Anastrozole (Arimidex) 1mg");  // 20 + 5 extra
+  addStock(productsById.get(163), 25, "Eplerenone 25mg");             // 20 + 5 extra
+  addStock(productsById.get(229), 5, "Eperisone 50mg", { subtitle: "50mg • 10 tablets per strip" });
+  addStock(productsById.get(187), 16, "Lemborexant 5mg");             // 8 boxes × 2 strips of 14
+  addStock(productsById.get(186), 8, "Lemborexant 10mg");             // 4 boxes × 2 strips of 14
+  addStock(productsById.get(236), 1, "Clenbuterol 40mcg tub");
+  addStock(findProduct("Accutane", "20mg"), 10, "Accutane 20mg");
+  addStock(productsById.get(203), 10, "Accutane 10mg");
+  addStock(productsById.get(240), 10, "Yohimbine 5mg");
+  addStock(productsById.get(233), 5, "Ketotifen 1mg");
+
+  // New: Bempedoic Acid 180mg, £6, 10 strips.
+  const bempedoic = { name: "Bempedoic Acid", subtitle: "180mg • 10 tablets per strip", category: "Pharma", section: "Cardiovascular", pricePence: 600 };
+  const existing = findProduct(bempedoic.name, "180mg");
+  if (existing) {
+    addStock(existing, 10, "Bempedoic Acid 180mg", { pricePence: bempedoic.pricePence });
+  } else {
+    const usedIds = [
+      ...products.map(product => Number(product.id)),
+      ...db.prepare("SELECT product_id FROM inventory").all().map(row => Number(row.product_id))
+    ].filter(Number.isFinite);
+    const id = Math.max(250, ...usedIds) + 1;
+    const product = { id, ...bempedoic, stock: 10, unit: "items", purchasable: true };
+    products.push(product);
+    productsById.set(id, product);
+    setInventoryStmt.run(id, 10);
+    report.push(`Added #${id} Bempedoic Acid 180mg £6.00, stock 10`);
+  }
+
+  try { saveProductsFile(); } catch {}
+  console.log(`Stock delivery 19 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:stock_delivery_2026_12_19", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
