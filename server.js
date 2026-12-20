@@ -3548,6 +3548,23 @@ if (getMetaValue("fix:rosuvastatin10_15_per_strip") !== "done") {
   setMetaValue("fix:rosuvastatin10_15_per_strip", "done");
 }
 
+/* SLU-PP-915 delivery (20 Dec 2026): +67 pouches on top of live stock. */
+if (getMetaValue("fix:slu915_delivery_2026_12_20") !== "done") {
+  const product = products.find(item => Number(item.id) === 135);
+  if (product) {
+    const before = Number(getInventoryStmt.get(135)?.stock || 0);
+    const after = before + 67;
+    setInventoryStmt.run(135, after);
+    product.stock = after;
+    product.purchasable = true;
+    try { saveProductsFile(); } catch {}
+    console.log(`SLU-PP-915 delivery 20 Dec 2026: #135 ${before} + 67 = ${after}`);
+  } else {
+    console.log("SLU-PP-915 delivery 20 Dec 2026: #135 not found, skipped");
+  }
+  setMetaValue("fix:slu915_delivery_2026_12_20", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
