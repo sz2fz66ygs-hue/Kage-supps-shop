@@ -3565,6 +3565,29 @@ if (getMetaValue("fix:slu915_delivery_2026_12_20") !== "done") {
   setMetaValue("fix:slu915_delivery_2026_12_20", "done");
 }
 
+/* SLU-PP-332 x BAM-15 count (20 Dec 2026): 58 on the shelf in total. Pouches
+   already set aside for paid orders not yet posted are on the shelf too, so
+   they come off the count. */
+if (getMetaValue("fix:slu332bam_count_2026_12_20") !== "done") {
+  const product = products.find(item => Number(item.id) === 130);
+  if (product) {
+    let held = 0;
+    for (const order of orders.values()) {
+      if (!(order.paymentStatus === "paid" && order.stockDeducted &&
+        !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus))) continue;
+      for (const item of order.items || []) if (Number(item.id) === 130) held += Number(item.quantity || 0);
+    }
+    const before = Number(getInventoryStmt.get(130)?.stock || 0);
+    const after = Math.max(0, 58 - held);
+    setInventoryStmt.run(130, after);
+    product.stock = after;
+    product.purchasable = after > 0 ? true : product.purchasable;
+    try { saveProductsFile(); } catch {}
+    console.log(`SLU-PP-332 x BAM-15 count 20 Dec 2026: #130 ${before} → ${after}${held ? ` (58 on shelf, ${held} for paid orders not yet sent)` : ""}`);
+  }
+  setMetaValue("fix:slu332bam_count_2026_12_20", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
