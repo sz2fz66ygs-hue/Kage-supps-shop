@@ -12650,10 +12650,17 @@ function parseFreeTextDeal(text) {
     return { kind: "multibuy", name, productIds: idsFor(target) };
   }
 
-  if (/2 for|bundle/.test(lower) && /£?\s*(\d+)/.test(lower)) {
-    const price = Number(lower.match(/£?\s*(\d+(?:\.\d+)?)/)[1]);
-    const target = lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || "all";
-    return { kind: "bundle", name, productIds: idsFor(target), bundlePricePence: Math.round(price * 100), requiredQuantity: 2 };
+  // "2 for £65 on SLU-PP-915", "3 for 100 on dihexa", "bundle of 2 for £65 on ..."
+  const bundleMatch = lower.match(/(\d+)\s*for\s*£?\s*(\d+(?:\.\d{1,2})?)/);
+  if (bundleMatch) {
+    const requiredQuantity = Number(bundleMatch[1]);
+    const price = Number(bundleMatch[2]);
+    const target = lower.match(/\bon\s+([a-z0-9 \-]+)/i)?.[1]?.trim();
+    const productIds = target ? idsFor(target) : [];
+    // No product named, or nothing matched: build it step by step instead of
+    // putting every product in the shop on the deal.
+    if (requiredQuantity < 2 || !(price > 0) || !productIds.length) return null;
+    return { kind: "bundle", name, productIds, bundlePricePence: Math.round(price * 100), requiredQuantity };
   }
 
   if (/(\d+)\s*%\s*off/.test(lower)) {
