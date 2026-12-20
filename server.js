@@ -3548,6 +3548,33 @@ if (getMetaValue("fix:rosuvastatin10_15_per_strip") !== "done") {
   setMetaValue("fix:rosuvastatin10_15_per_strip", "done");
 }
 
+/* SLU count (20 Dec 2026): shelf totals. Pouches already set aside for paid
+   orders not yet posted are on the shelf too, so they come off the count. */
+if (getMetaValue("fix:slu_count_2026_12_20") !== "done") {
+  const ON_SHELF = { 135: 67, 130: 58 };  // SLU-PP-915, SLU-PP-332 x BAM-15
+  const held = new Map();
+  for (const order of orders.values()) {
+    if (!(order.paymentStatus === "paid" && order.stockDeducted &&
+      !["shipped", "delivered", "cancelled"].includes(order.fulfilmentStatus))) continue;
+    for (const item of order.items || []) held.set(Number(item.id), (held.get(Number(item.id)) || 0) + Number(item.quantity || 0));
+  }
+  const report = [];
+  for (const [id, shelf] of Object.entries(ON_SHELF).map(([id, n]) => [Number(id), n])) {
+    const product = products.find(item => Number(item.id) === id);
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(getInventoryStmt.get(id)?.stock || 0);
+    const setAside = held.get(id) || 0;
+    const after = Math.max(0, shelf - setAside);
+    setInventoryStmt.run(id, after);
+    product.stock = after;
+    if (after > 0) product.purchasable = true;
+    report.push(`#${id} ${product.name}: ${before} → ${after}${setAside ? ` (${shelf} on shelf, ${setAside} for paid orders not yet sent)` : ""}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`SLU count 20 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:slu_count_2026_12_20", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
