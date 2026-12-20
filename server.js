@@ -3534,6 +3534,20 @@ if (getMetaValue("fix:naltrexone_section_pain") !== "done") {
   setMetaValue("fix:naltrexone_section_pain", "done");
 }
 
+/* Rosuvastatin 10mg comes in strips of 15. */
+if (getMetaValue("fix:rosuvastatin10_15_per_strip") !== "done") {
+  const rosuvastatin = products.find(product =>
+    String(product.name).toLowerCase() === "rosuvastatin" &&
+    String(product.subtitle || "").toLowerCase().startsWith("10mg"));
+  if (rosuvastatin) {
+    const before = rosuvastatin.subtitle;
+    rosuvastatin.subtitle = "10mg • 15 tablets per strip";
+    try { saveProductsFile(); } catch {}
+    console.log(`Rosuvastatin #${rosuvastatin.id}: "${before}" → "${rosuvastatin.subtitle}"`);
+  }
+  setMetaValue("fix:rosuvastatin10_15_per_strip", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
