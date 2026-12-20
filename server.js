@@ -3534,6 +3534,20 @@ if (getMetaValue("fix:naltrexone_section_pain") !== "done") {
   setMetaValue("fix:naltrexone_section_pain", "done");
 }
 
+/* Rosuvastatin 10mg comes in strips of 15. */
+if (getMetaValue("fix:rosuvastatin10_15_per_strip") !== "done") {
+  const rosuvastatin = products.find(product =>
+    String(product.name).toLowerCase() === "rosuvastatin" &&
+    String(product.subtitle || "").toLowerCase().startsWith("10mg"));
+  if (rosuvastatin) {
+    const before = rosuvastatin.subtitle;
+    rosuvastatin.subtitle = "10mg • 15 tablets per strip";
+    try { saveProductsFile(); } catch {}
+    console.log(`Rosuvastatin #${rosuvastatin.id}: "${before}" → "${rosuvastatin.subtitle}"`);
+  }
+  setMetaValue("fix:rosuvastatin10_15_per_strip", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
@@ -10154,6 +10168,40 @@ Choose a period.`,
         );
       }
 
+      if (data === "admin_promo_quick_yes" || data === "admin_promo_quick_steps" || data === "admin_promo_quick_no") {
+        if (!isAdmin(q.from?.id)) return;
+        const state = pendingPromotionCreate.get(chatId);
+        if (!state || (state.stage !== "quick_confirm" && state.stage !== "quick_spend")) return;
+        if (data === "admin_promo_quick_no") {
+          pendingPromotionCreate.delete(chatId);
+          return safeSendMessage(chatId, "Cancelled. Nothing was saved.", {
+            reply_markup: { inline_keyboard: [[{ text: "⬅️ Promotions", callback_data: "admin_promotions" }]] }
+          });
+        }
+        if (state.stage === "quick_spend") {
+          setMetaValue("spendThreshold:active", "true");
+          setMetaValue("spendThreshold:minPence", String(state.spend.minPence));
+          setMetaValue("spendThreshold:percent", String(state.spend.percent));
+          pendingPromotionCreate.delete(chatId);
+          return safeSendMessage(chatId, `✅ Spend deal set.\n\nSpend ${money(state.spend.minPence)} get ${state.spend.percent}% off.`);
+        }
+        if (data === "admin_promo_quick_steps") {
+          const name = state.name;
+          pendingPromotionCreate.set(chatId, { stage: "products", name });
+          return safeSendMessage(chatId, `Product IDs for ${name}.\n\nSend IDs, a category, or all.\n\nExamples:\n301, 302\npouches\noils\npharma\nall`);
+        }
+        state.stage = "stack_deals";
+        pendingPromotionCreate.set(chatId, state);
+        return safeSendMessage(chatId, "Stack this with other deals on the same products?", {
+          reply_markup: {
+            inline_keyboard: [[
+              { text: "Yes, stack deals", callback_data: "admin_promo_stack_deals_yes" },
+              { text: "No, best deal only", callback_data: "admin_promo_stack_deals_no" }
+            ]]
+          }
+        });
+      }
+
       if (data === "admin_promo_stack_deals_yes" || data === "admin_promo_stack_deals_no") {
         if (!isAdmin(q.from?.id)) return;
         const state = pendingPromotionCreate.get(chatId);
@@ -12636,10 +12684,17 @@ function parseFreeTextDeal(text) {
     return { kind: "multibuy", name, productIds: idsFor(target) };
   }
 
-  if (/2 for|bundle/.test(lower) && /£?\s*(\d+)/.test(lower)) {
-    const price = Number(lower.match(/£?\s*(\d+(?:\.\d+)?)/)[1]);
-    const target = lower.match(/on\s+([a-z0-9 \-]+)/i)?.[1]?.trim() || "all";
-    return { kind: "bundle", name, productIds: idsFor(target), bundlePricePence: Math.round(price * 100), requiredQuantity: 2 };
+  // "2 for £65 on SLU-PP-915", "3 for 100 on dihexa", "bundle of 2 for £65 on ..."
+  const bundleMatch = lower.match(/(\d+)\s*for\s*£?\s*(\d+(?:\.\d{1,2})?)/);
+  if (bundleMatch) {
+    const requiredQuantity = Number(bundleMatch[1]);
+    const price = Number(bundleMatch[2]);
+    const target = lower.match(/\bon\s+([a-z0-9 \-]+)/i)?.[1]?.trim();
+    const productIds = target ? idsFor(target) : [];
+    // No product named, or nothing matched: build it step by step instead of
+    // putting every product in the shop on the deal.
+    if (requiredQuantity < 2 || !(price > 0) || !productIds.length) return null;
+    return { kind: "bundle", name, productIds, bundlePricePence: Math.round(price * 100), requiredQuantity };
   }
 
   if (/(\d+)\s*%\s*off/.test(lower)) {
@@ -12662,29 +12717,44 @@ function parseFreeTextDeal(text) {
             pendingPromotionCreate.set(chatId, state);
             return safeSendMessage(chatId, `Product IDs for ${state.name}.\n\nSend IDs, a category, or all.\n\nExamples:\n301, 302\npouches\noils\nall`);
           }
+          // Nothing is saved yet: show what was understood and let the admin
+          // confirm it, then carry on through the usual questions.
           if (deal.kind === "spend") {
-            setMetaValue("spendThreshold:active", "true");
-            setMetaValue("spendThreshold:minPence", String(deal.minPence));
-            setMetaValue("spendThreshold:percent", String(deal.percent));
-            pendingPromotionCreate.delete(chatId);
-            return safeSendMessage(chatId, `✅ Spend deal set.\n\nSpend ${money(deal.minPence)} get ${deal.percent}% off.`);
+            state.stage = "quick_spend";
+            state.spend = { minPence: deal.minPence, percent: deal.percent };
+            pendingPromotionCreate.set(chatId, state);
+            return safeSendMessage(chatId, `Is this right?\n\nSpend ${money(deal.minPence)}, get ${deal.percent}% off the whole order.`, {
+              reply_markup: { inline_keyboard: [[
+                { text: "✅ Yes, set it", callback_data: "admin_promo_quick_yes" },
+                { text: "❌ Cancel", callback_data: "admin_promo_quick_no" }
+              ]] }
+            });
           }
-          const id = promotionsApi.savePromotion({
+          const type = deal.kind === "bundle" ? "fixed_bundle" : deal.kind;
+          Object.assign(state, {
+            stage: "quick_confirm",
             name: deal.name,
-            type: deal.kind === "bundle" ? "fixed_bundle" : deal.kind,
+            type,
             productIds: deal.productIds || [],
             requiredQuantity: deal.requiredQuantity || (deal.kind === "multibuy" || deal.kind === "cheapest_half" ? 2 : 1),
             discountPercent: deal.discountPercent || (deal.kind === "multibuy" ? 15 : 0),
             discountPence: 0,
-            bundlePricePence: deal.bundlePricePence || 0,
-            stackWithDeals: true,
-            stackWithAffiliate: true,
-            maxUnits: 0,
-            oneBuyer: false,
-            active: true
+            bundlePricePence: deal.bundlePricePence || 0
           });
-          pendingPromotionCreate.delete(chatId);
-          return safeSendMessage(chatId, `✅ Deal #${id} saved and active.\n\n${formatPromotion(promotionsApi.getPromotion(id), money)}`);
+          pendingPromotionCreate.set(chatId, state);
+          const names = state.productIds.slice(0, 15).map(id => {
+            const product = productsById.get(Number(id));
+            return product ? `#${id} ${product.name}${product.subtitle ? ` (${String(product.subtitle).split(" • ")[0]})` : ""}` : `#${id}`;
+          });
+          if (state.productIds.length > 15) names.push(`…and ${state.productIds.length - 15} more`);
+          const rule = formatPromotion({ id: "new", ...state, active: true }, money).split("\n").find(line => line.startsWith("Rule:")) || "";
+          return safeSendMessage(chatId, `Is this right?\n\n${state.name}\n${rule}\n\nProducts (${state.productIds.length}):\n${names.join("\n")}`, {
+            reply_markup: { inline_keyboard: [
+              [{ text: "✅ Yes, carry on", callback_data: "admin_promo_quick_yes" }],
+              [{ text: "✏️ No, set it up step by step", callback_data: "admin_promo_quick_steps" }],
+              [{ text: "❌ Cancel", callback_data: "admin_promo_quick_no" }]
+            ] }
+          });
         }
 
         if (state.stage === "name") {
@@ -12800,6 +12870,7 @@ function parseFreeTextDeal(text) {
             discountPercent: state.discountPercent,
             discountPence: state.discountPence,
             bundlePricePence: state.bundlePricePence,
+            stackWithDeals: state.stackWithDeals,
             stackWithAffiliate: state.stackWithAffiliate,
             maxUnits: state.maxUnits,
             oneBuyer: state.oneBuyer,
