@@ -10242,10 +10242,10 @@ Choose a period.`,
         return safeSendMessage(chatId, "When does this promotion end?\n\nSend a date like 2026-11-02, or tonight, or - for no end date.");
       }
 
-      if (data === "admin_promo_save") {
+      if (data === "admin_promo_save" || data === "admin_promo_save_quiet") {
         if (!isAdmin(q.from?.id)) return;
         const state = pendingPromotionCreate.get(chatId);
-        if (!state) {
+        if (!state || state.stage !== "confirm") {
           return safeSendMessage(chatId, "Nothing to save. Start again from Promotions Manager.");
         }
         const id = promotionsApi.savePromotion({
@@ -10265,9 +10265,10 @@ Choose a period.`,
           createdAt: new Date().toISOString()
         });
         const promo = promotionsApi.getPromotion(id);
-        await sendCustomerBroadcast(`🏷 NEW PROMOTION\n\n${promoOfferText(promo)}\n\nOpen the shop to use it.`);
-        pendingPromotionCreate.set(chatId, { stage: "name" });
-        return safeSendMessage(chatId, `✅ Promotion #${id} is live. Customers have been messaged.\n\nSend the next promotion name, or /admin to stop.`);
+        const tell = data === "admin_promo_save";
+        if (tell) await sendCustomerBroadcast(`🏷 NEW PROMOTION\n\n${promoOfferText(promo)}\n\nOpen the shop to use it.`);
+        pendingPromotionCreate.set(chatId, { stage: "describe" });
+        return safeSendMessage(chatId, `✅ Promotion #${id} is live. ${tell ? "Customers have been messaged." : "Customers were not messaged; it shows in the shop."}\n\nType the next deal, or /admin to stop.`);
       }
 
       if (data === "admin_price_change") {
@@ -12878,10 +12879,11 @@ function parseFreeTextDeal(text) {
             active: true
           };
           return safeSendMessage(chatId, `Save this promotion?\n\n${formatPromotion(draft, money)}\nEnds: ${state.endsAt ? new Date(state.endsAt).toLocaleString("en-GB") : "no end date"}`, {
-            reply_markup: { inline_keyboard: [[
-              { text: "✅ Save", callback_data: "admin_promo_save" },
-              { text: "Cancel", callback_data: "admin_promotions" }
-            ]] }
+            reply_markup: { inline_keyboard: [
+              [{ text: "✅ Save and tell customers", callback_data: "admin_promo_save" }],
+              [{ text: "✅ Save without telling customers", callback_data: "admin_promo_save_quiet" }],
+              [{ text: "Cancel", callback_data: "admin_promotions" }]
+            ] }
           });
         }
 
