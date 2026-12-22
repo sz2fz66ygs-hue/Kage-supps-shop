@@ -3575,6 +3575,52 @@ if (getMetaValue("fix:slu_count_2026_12_20") !== "done") {
   setMetaValue("fix:slu_count_2026_12_20", "done");
 }
 
+/* Pouch prices 20 Dec 2026. Any price set in the bot for these is cleared. */
+if (getMetaValue("fix:pouch_prices_2026_12_20") !== "done") {
+  const NEW_PRICES = {
+    129: 5000,  // SLU-PP-332
+    130: 6500,  // SLU-PP-332 x BAM-15
+    131: 6500,  // ATX-304 x BAM-15
+    132: 5000,  // ATX-304
+    134: 6000,  // BAM-15 50mg
+    135: 4500,  // SLU-PP-915
+    140: 3500,  // Phenylpiracetam
+    141: 5000   // 9-ME-BC
+  };
+  const report = [];
+  for (const [id, pricePence] of Object.entries(NEW_PRICES).map(([id, p]) => [Number(id), p])) {
+    const product = products.find(item => Number(item.id) === id);
+    if (!product) { report.push(`#${id}: not found, skipped`); continue; }
+    const before = Number(promotionsApi.getPriceOverride(id) ?? product.pricePence);
+    product.pricePence = pricePence;
+    promotionsApi.clearPriceOverride(id);
+    report.push(`#${id} ${product.name} ${String(product.subtitle || "").split(" per capsule")[0]}: £${(before / 100).toFixed(2)} → £${(pricePence / 100).toFixed(2)}`);
+  }
+  try { saveProductsFile(); } catch {}
+  console.log(`Pouch prices 20 Dec 2026:\n  ${report.join("\n  ")}`);
+  setMetaValue("fix:pouch_prices_2026_12_20", "done");
+}
+
+/* 9-ME-BC delivery (22 Dec 2026): +33 pouches on top of live stock, and the
+   pouches are 20mg per capsule. */
+if (getMetaValue("fix:9mebc_delivery_2026_12_22") !== "done") {
+  const product = products.find(item => Number(item.id) === 141);
+  if (product) {
+    const before = Number(getInventoryStmt.get(141)?.stock || 0);
+    const after = before + 33;
+    setInventoryStmt.run(141, after);
+    product.stock = after;
+    product.purchasable = true;
+    const oldSubtitle = product.subtitle;
+    product.subtitle = "20mg per capsule • 30 capsules per pouch";
+    try { saveProductsFile(); } catch {}
+    console.log(`9-ME-BC delivery 22 Dec 2026: #141 stock ${before} + 33 = ${after}; "${oldSubtitle}" → "${product.subtitle}"`);
+  } else {
+    console.log("9-ME-BC delivery 22 Dec 2026: #141 not found, skipped");
+  }
+  setMetaValue("fix:9mebc_delivery_2026_12_22", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
