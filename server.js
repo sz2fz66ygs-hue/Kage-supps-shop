@@ -5763,6 +5763,7 @@ ${order.reservationExpiresAt}`}`
           network: "ERC-20",
           altPayment: altPaymentAvailable(order),
           altPaymentRequested: Boolean(order.altPaymentRequestedAt),
+          cryptoOnlyDiscountPence: Number(order.storewideDiscountPence || 0),
           address:
             paymentAddressFor(order),
           quote: {
@@ -5845,6 +5846,18 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
 
   const firstRequest = !order.altPaymentRequestedAt;
   order.altPaymentRequestedAt = order.altPaymentRequestedAt || new Date().toISOString();
+  // The storewide promo is for crypto only: switching takes it off the order.
+  const removedPence = Number(order.storewideDiscountPence || 0);
+  if (removedPence > 0) {
+    order.storewideRemovedPence = removedPence;
+    order.storewideDiscountPence = 0;
+    order.storewideCode = null;
+    order.totalSavingsPence = Math.max(0, Number(order.totalSavingsPence || 0) - removedPence);
+    order.totalPence = Number(order.totalPence || 0) + removedPence;
+    try { order.quotedUsdt = await getUsdtQuote(order.totalPence); } catch {}
+    if (!Array.isArray(order.adminNotes)) order.adminNotes = [];
+    order.adminNotes.push({ text: `Switched to bank / PayPal: storewide discount ${money(removedPence)} removed`, at: new Date().toISOString() });
+  }
   // Bank and PayPal take longer than crypto, so hold the stock for 24 hours.
   if (order.stockReserved) {
     order.reservationExpiresAt = new Date(Date.now() + ALT_PAYMENT_HOLD_MS).toISOString();
@@ -5854,13 +5867,13 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
   if (firstRequest) {
     const who = order.telegramUsername ? `@${normaliseUsername(order.telegramUsername)}` : (order.telegramId ? `ID ${order.telegramId}` : "no Telegram");
     notifyAdmins(
-      `🏦 BANK / PAYPAL REQUEST\n\nOrder #${order.orderId}\n${order.customerName || ""}\n${who}\nAmount: ${money(order.totalPence)}\n\nThey've been told to message an admin for the details. Stock is held for 24 hours. Tap Mark paid once the money arrives.`,
+      `🏦 BANK / PAYPAL REQUEST\n\nOrder #${order.orderId}\n${order.customerName || ""}\n${who}\nAmount: ${money(order.totalPence)}${removedPence > 0 ? ` (storewide discount of ${money(removedPence)} removed, crypto only)` : ""}\n\nThey've been told to message an admin for the details. Stock is held for 24 hours. Tap Mark paid once the money arrives.`,
       { reply_markup: { inline_keyboard: [[{ text: "✅ Mark paid", callback_data: `admin_paid_${order.orderId}` }]] } }
     ).catch(() => {});
     if (order.telegramId) {
       safeSendMessage(
         order.telegramId,
-        `🏦 Pay by bank or PayPal\n\nOrder #${order.orderId}: ${money(order.totalPence)}\n\nMessage one of our admins for the bank or PayPal details, and put #${order.orderId} as the reference. Your order is held for 24 hours.`,
+        `🏦 Pay by bank or PayPal\n\nOrder #${order.orderId}: ${money(order.totalPence)}${removedPence > 0 ? `\n(The storewide discount is for crypto only, so ${money(removedPence)} has been added back.)` : ""}\n\nMessage one of our admins for the bank or PayPal details, and put #${order.orderId} as the reference. Your order is held for 24 hours.`,
         supportTelegramIds.length
           ? { reply_markup: { inline_keyboard: [[{ text: "💬 Message an admin", callback_data: "support" }]] } }
           : undefined
@@ -5868,7 +5881,13 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
     }
   }
 
-  res.json({ ok: true, reservationExpiresAt: order.reservationExpiresAt || null });
+  res.json({
+    ok: true,
+    reservationExpiresAt: order.reservationExpiresAt || null,
+    totalPence: order.totalPence,
+    quotedUsdt: order.quotedUsdt,
+    storewideRemovedPence: Number(order.storewideRemovedPence || 0)
+  });
 });
 
 /* =========================================================
@@ -5949,6 +5968,7 @@ app.get(
         network: "ERC-20",
         altPayment: altPaymentAvailable(order),
         altPaymentRequested: Boolean(order.altPaymentRequestedAt),
+        cryptoOnlyDiscountPence: Number(order.storewideDiscountPence || 0),
         address: paymentAddressFor(order),
         quote: { USDT: order.quotedUsdt || "QUOTE_PENDING" },
         instructions: receivingAddress

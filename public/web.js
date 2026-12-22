@@ -1457,7 +1457,7 @@ function renderBasket() {
       return "";
     }).join("");
     const storeLine = storewideDiscount > 0
-      ? `<div class="discount-line">Promo code applied −${money(storewideDiscount)}</div>`
+      ? `<div class="discount-line">Promo code applied −${money(storewideDiscount)} (crypto only)</div>`
       : "";
     let spendLine = "";
     if (spendThresholdPromo.active) {
@@ -2710,7 +2710,8 @@ function renderPaymentPanel(
         I've paid
       </button>
       ${order.payment.altPayment ? `
-      <button id="altPaymentBtn" class="code-btn" type="button" style="margin-top:8px;">🏦 Pay by bank / PayPal instead</button>
+      <button id="altPaymentBtn" class="code-btn" type="button" style="margin-top:8px;" ${order.payment.altPaymentRequested ? "disabled" : ""}>🏦 Pay by bank / PayPal instead</button>
+      ${!order.payment.altPaymentRequested && Number(order.payment.cryptoOnlyDiscountPence) > 0 ? `<div class="payment-sub">The storewide discount is for crypto only. Paying by bank or PayPal adds ${money(Number(order.payment.cryptoOnlyDiscountPence))} back.</div>` : ""}
       <div id="altPaymentNote" class="payment-sub" ${order.payment.altPaymentRequested ? "" : "hidden"}>Message one of our admins on Telegram for the bank or PayPal details, and use #${escapeHtml(String(order.orderId))} as the reference. Your order is held for 24 hours.</div>
       ` : ""}
       <button id="addToOrderBtn" class="code-btn" type="button" style="margin-top:8px;">Add current basket to this order</button>
@@ -2744,12 +2745,15 @@ function renderPaymentPanel(
         return setStatus(data.error || "Could not switch to bank / PayPal.", "error");
       }
       order.payment.altPaymentRequested = true;
+      order.payment.cryptoOnlyDiscountPence = 0;
+      if (Number.isFinite(Number(data.totalPence))) order.totalPence = data.totalPence;
+      if (data.quotedUsdt && order.payment.quote) order.payment.quote.USDT = data.quotedUsdt;
       if (data.reservationExpiresAt) {
         order.reservationExpiresAt = data.reservationExpiresAt;
         order.stockReservationExpiresAt = data.reservationExpiresAt;
       }
       renderPaymentPanel(order);
-      setStatus("Message one of our admins for the bank or PayPal details. We've also sent you a message in the bot.", "success");
+      setStatus(`${Number(data.storewideRemovedPence) > 0 ? `The storewide discount is for crypto only, so your total is now ${money(Number(data.totalPence))}. ` : ""}Message one of our admins for the bank or PayPal details. We've also sent you a message in the bot.`, "success");
     } catch {
       if (btn) btn.disabled = false;
       setStatus("Could not switch to bank / PayPal. Try again.", "error");
