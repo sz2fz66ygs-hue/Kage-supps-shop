@@ -2877,6 +2877,10 @@ function renderPaymentPanel(
       >
         I've paid
       </button>
+      ${order.payment.altPayment ? `
+      <button id="altPaymentBtn" class="code-btn" type="button" style="margin-top:8px;">🏦 Pay by bank / PayPal instead</button>
+      <div id="altPaymentNote" class="payment-sub" ${order.payment.altPaymentRequested ? "" : "hidden"}>Message one of our admins on Telegram for the bank or PayPal details, and use #${escapeHtml(String(order.orderId))} as the reference. Your order is held for 24 hours.</div>
+      ` : ""}
       <button id="addToOrderBtn" class="code-btn" type="button" style="margin-top:8px;">Add current basket to this order</button>
       <div class="payment-sub">Posts Monday 12pm, Wednesday 12pm, Friday 10am. ${nextDispatchText()}</div>
 
@@ -2892,6 +2896,33 @@ function renderPaymentPanel(
 /* =========================================================
    COPY BUTTON
    ========================================================= */
+
+  document.getElementById("altPaymentBtn")?.addEventListener("click", async () => {
+    const btn = document.getElementById("altPaymentBtn");
+    if (btn) btn.disabled = true;
+    try {
+      const res = await fetch(`/api/orders/${order.orderId}/alt-payment`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ initData: tg?.initData || "" })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (btn) btn.disabled = false;
+        return setStatus(data.error || "Could not switch to bank / PayPal.", "error");
+      }
+      order.payment.altPaymentRequested = true;
+      if (data.reservationExpiresAt) {
+        order.reservationExpiresAt = data.reservationExpiresAt;
+        order.stockReservationExpiresAt = data.reservationExpiresAt;
+      }
+      renderPaymentPanel(order);
+      setStatus("Message one of our admins for the bank or PayPal details. We've also sent you a message in the bot.", "success");
+    } catch {
+      if (btn) btn.disabled = false;
+      setStatus("Could not switch to bank / PayPal. Try again.", "error");
+    }
+  });
 
   document.getElementById("addToOrderBtn")?.addEventListener("click", async () => {
     const items = Object.entries(basket).map(([id, quantity]) => ({ id: Number(id), quantity: Number(quantity) }));
