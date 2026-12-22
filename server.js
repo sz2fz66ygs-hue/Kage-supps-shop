@@ -5761,6 +5761,8 @@ ${order.reservationExpiresAt}`}`
         payment: {
           method: "crypto",
           network: "ERC-20",
+          altPayment: altPaymentAvailable(order),
+          altPaymentRequested: Boolean(order.altPaymentRequestedAt),
           address:
             paymentAddressFor(order),
           quote: {
@@ -5793,6 +5795,81 @@ ${order.reservationExpiresAt}`}`
     }
   }
 );
+
+/* =========================================================
+   BANK / PAYPAL FOR RETURNING CUSTOMERS
+   A customer with at least one earlier paid order can choose to pay by
+   bank or PayPal. The shop doesn't show any details: the customer is told
+   to message an admin, the admins are alerted, and an admin marks the
+   order paid once the money arrives.
+   ========================================================= */
+
+const ALT_PAYMENT_HOLD_MS = 24 * 60 * 60 * 1000;
+
+function altPaymentAvailable(order) {
+  if (!order) return false;
+  const telegramId = String(order.telegramId || "");
+  const customerId = order.customerId || null;
+  if (!telegramId && !customerId) return false;
+  for (const other of orders.values()) {
+    if (Number(other.orderId) === Number(order.orderId)) continue;
+    if (other.paymentStatus !== "paid") continue;
+    if ((telegramId && String(other.telegramId || "") === telegramId) ||
+      (customerId && other.customerId === customerId)) return true;
+  }
+  return false;
+}
+
+function requesterOwnsOrder(req, order) {
+  const buyer = getBuyer(req);
+  if (buyer && order.telegramId && String(order.telegramId) === buyer.id) return true;
+  const session = customerSessions.get(String(req.headers["x-account-token"] || ""));
+  return Boolean(session && order.customerId && session.customerId === order.customerId);
+}
+
+app.post("/api/orders/:id/alt-payment", async (req, res) => {
+  const order = orders.get(Number(req.params.id));
+  if (!order) return res.status(404).json({ error: "Order not found." });
+  if (!requesterOwnsOrder(req, order)) {
+    return res.status(403).json({ error: "Open the shop from Telegram to change how you pay." });
+  }
+  if (order.paymentStatus === "awaiting_payment" && reservationHasExpired(order)) {
+    expireOrderReservation(order);
+  }
+  if (order.paymentStatus !== "awaiting_payment") {
+    return res.status(400).json({ error: "This order can't be changed now." });
+  }
+  if (!altPaymentAvailable(order)) {
+    return res.status(403).json({ error: "Bank and PayPal are for customers who've ordered with us before." });
+  }
+
+  const firstRequest = !order.altPaymentRequestedAt;
+  order.altPaymentRequestedAt = order.altPaymentRequestedAt || new Date().toISOString();
+  // Bank and PayPal take longer than crypto, so hold the stock for 24 hours.
+  if (order.stockReserved) {
+    order.reservationExpiresAt = new Date(Date.now() + ALT_PAYMENT_HOLD_MS).toISOString();
+  }
+  saveOrder(order);
+
+  if (firstRequest) {
+    const who = order.telegramUsername ? `@${normaliseUsername(order.telegramUsername)}` : (order.telegramId ? `ID ${order.telegramId}` : "no Telegram");
+    notifyAdmins(
+      `🏦 BANK / PAYPAL REQUEST\n\nOrder #${order.orderId}\n${order.customerName || ""}\n${who}\nAmount: ${money(order.totalPence)}\n\nThey've been told to message an admin for the details. Stock is held for 24 hours. Tap Mark paid once the money arrives.`,
+      { reply_markup: { inline_keyboard: [[{ text: "✅ Mark paid", callback_data: `admin_paid_${order.orderId}` }]] } }
+    ).catch(() => {});
+    if (order.telegramId) {
+      safeSendMessage(
+        order.telegramId,
+        `🏦 Pay by bank or PayPal\n\nOrder #${order.orderId}: ${money(order.totalPence)}\n\nMessage one of our admins for the bank or PayPal details, and put #${order.orderId} as the reference. Your order is held for 24 hours.`,
+        supportTelegramIds.length
+          ? { reply_markup: { inline_keyboard: [[{ text: "💬 Message an admin", callback_data: "support" }]] } }
+          : undefined
+      ).catch(() => {});
+    }
+  }
+
+  res.json({ ok: true, reservationExpiresAt: order.reservationExpiresAt || null });
+});
 
 /* =========================================================
    ORDER STATUS
@@ -5870,6 +5947,8 @@ app.get(
       payment: open ? {
         method: "crypto",
         network: "ERC-20",
+        altPayment: altPaymentAvailable(order),
+        altPaymentRequested: Boolean(order.altPaymentRequestedAt),
         address: paymentAddressFor(order),
         quote: { USDT: order.quotedUsdt || "QUOTE_PENDING" },
         instructions: receivingAddress
