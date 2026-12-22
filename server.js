@@ -3601,6 +3601,26 @@ if (getMetaValue("fix:pouch_prices_2026_12_20") !== "done") {
   setMetaValue("fix:pouch_prices_2026_12_20", "done");
 }
 
+/* 9-ME-BC delivery (22 Dec 2026): +33 pouches on top of live stock, and the
+   pouches are 20mg per capsule. */
+if (getMetaValue("fix:9mebc_delivery_2026_12_22") !== "done") {
+  const product = products.find(item => Number(item.id) === 141);
+  if (product) {
+    const before = Number(getInventoryStmt.get(141)?.stock || 0);
+    const after = before + 33;
+    setInventoryStmt.run(141, after);
+    product.stock = after;
+    product.purchasable = true;
+    const oldSubtitle = product.subtitle;
+    product.subtitle = "20mg per capsule • 30 capsules per pouch";
+    try { saveProductsFile(); } catch {}
+    console.log(`9-ME-BC delivery 22 Dec 2026: #141 stock ${before} + 33 = ${after}; "${oldSubtitle}" → "${product.subtitle}"`);
+  } else {
+    console.log("9-ME-BC delivery 22 Dec 2026: #141 not found, skipped");
+  }
+  setMetaValue("fix:9mebc_delivery_2026_12_22", "done");
+}
+
 if (getMetaValue("fix:onebuyer_autopause_v1") !== "done") {
   let restored = 0;
   for (const promo of promotionsApi.loadPromotions()) {
