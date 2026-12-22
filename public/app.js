@@ -1612,7 +1612,15 @@ function renderBasket() {
         spendLine = `<div class="discount-line">Spend ${money(more)} more for ${spendThresholdPromo.percent}% off</div>`;
       }
     }
-    promoRow.innerHTML = appliedLines + storeLine + spendLine;
+    // Delivery is £5, free when the goods come to £120 or more after discounts.
+    const goodsForDelivery = credit > 0 ? subtotal : totalBeforeShipping;
+    let deliveryLine = "";
+    if (basketCount() > 0) {
+      deliveryLine = goodsForDelivery >= 12000
+        ? `<div class="discount-line">🚚 Free delivery</div>`
+        : `<div class="discount-line">Spend ${money(12000 - goodsForDelivery)} more for free delivery</div>`;
+    }
+    promoRow.innerHTML = appliedLines + storeLine + spendLine + deliveryLine;
   }
 
   if (
