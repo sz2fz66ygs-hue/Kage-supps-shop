@@ -471,6 +471,9 @@ function maxPerOrderFor(product) {
   return String(product?.category || "").trim().toLowerCase() === "pharma" ? PHARMA_MAX_PER_ORDER : 0;
 }
 const SHIPPING_PENCE = 500;
+// Delivery is free when the goods come to this much or more after discounts.
+const FREE_SHIPPING_FROM_PENCE = 12000;
+const shippingFor = goodsPence => (Number(goodsPence) >= FREE_SHIPPING_FROM_PENCE ? 0 : SHIPPING_PENCE);
 const LOW_STOCK_THRESHOLD = 5;
 const STOCK_RESERVATION_MINUTES = Number(process.env.STOCK_RESERVATION_MINUTES || 90);
 const STOCK_RESERVATION_MS = STOCK_RESERVATION_MINUTES * 60 * 1000;
@@ -1214,6 +1217,14 @@ app.post("/api/orders/:id/add-items", async (req, res) => {
   order.items.push(...newLines);
   order.subtotalPence = Number(order.subtotalPence || 0) + addedPence;
   order.totalPence = Number(order.totalPence || 0) + addedPence;
+  // Free delivery once the goods reach the threshold.
+  const goodsPence = order.totalPence - Number(order.shippingPence || 0) + Number(order.storeCreditPence || 0);
+  if (Number(order.shippingPence || 0) > 0 && shippingFor(goodsPence) === 0) {
+    const charged = Number(order.shippingPence || 0) - Number(order.shippingCoveredByCreditPence || 0);
+    order.totalPence = Math.max(0, order.totalPence - charged);
+    order.shippingPence = 0;
+    order.shippingCoveredByCreditPence = 0;
+  }
   saveOrder(order);
   order.quotedUsdt = await getUsdtQuote(order.totalPence);
   saveOrder(order);
@@ -4884,6 +4895,8 @@ app.get(
         MINIMUM_ORDER_PENCE,
       shippingPence:
         SHIPPING_PENCE,
+      freeShippingFromPence:
+        FREE_SHIPPING_FROM_PENCE,
       y8Loaded:
         discountCodes.has("Y8"),
       y8Owner:
@@ -5348,7 +5361,7 @@ function priceBasket(body, buyer) {
     personalTenPence = 0;
     creditCodeBalancePence = Number(credit.balancePence || 0);
     // A store credit code pays for the products and the delivery fee.
-    storeCreditPence = Math.min(subtotalPence + SHIPPING_PENCE, creditCodeBalancePence);
+    storeCreditPence = Math.min(subtotalPence + shippingFor(subtotalPence), creditCodeBalancePence);
     if (storeCreditPence > 0) appliedCreditCode = storeCreditCode;
   }
   // Account balances are never applied automatically: the customer redeems a
@@ -5357,7 +5370,7 @@ function priceBasket(body, buyer) {
   const afterDiscounts = Math.max(0, subtotalPence - promotionDiscountPence - discountPence - storewideDiscountPence - spendThresholdDiscountPence - personalTenPence);
   const belowMinimum = storeCreditPence <= 0 && afterDiscounts < minPence;
   const productsAfterDiscount = Math.max(0, afterDiscounts - storeCreditPence);
-  const shippingPence = SHIPPING_PENCE;
+  const shippingPence = shippingFor(afterDiscounts);
   const shippingCoveredByCreditPence = Math.min(shippingPence, Math.max(0, storeCreditPence - afterDiscounts));
   const totalPence = productsAfterDiscount + shippingPence - shippingCoveredByCreditPence;
   const totalSavingsPence = promotionDiscountPence + discountPence + storewideDiscountPence + spendThresholdDiscountPence + personalTenPence;
@@ -5407,6 +5420,7 @@ function publicQuote(priced) {
     shippingPence: priced.shippingPence,
     shippingCoveredByCreditPence: priced.shippingCoveredByCreditPence,
     totalBeforeShippingPence: Math.max(0, priced.totalPence - priced.shippingPence + priced.shippingCoveredByCreditPence),
+    freeShippingFromPence: FREE_SHIPPING_FROM_PENCE,
     totalPence: priced.totalPence,
     minimumPence: priced.minPence,
     belowMinimum: priced.belowMinimum
@@ -5479,9 +5493,21 @@ app.post(
         }
         handleTyped = true;
       }
+      // Opened in a normal browser (not from the bot): the customer must type
+      // their @username. It's used to contact them only; store credit and
+      // anything tied to their account still need the shop opened from Telegram.
+      if (!buyer) {
+        if (!typedHandle) {
+          return res.status(400).json({ error: "Please enter your Telegram @username so we can contact you about your order.", needsHandle: true });
+        }
+        if (!/^[a-z][a-z0-9_]{4,31}$/i.test(typedHandle)) {
+          return res.status(400).json({ error: "That doesn't look like a Telegram username. It's 5–32 letters, numbers or _, e.g. @kevbrown.", needsHandle: true });
+        }
+        handleTyped = true;
+      }
       const resolvedTelegram = typedHandle || buyer?.username || "";
       if (!resolvedTelegram) {
-        return res.status(400).json({ error: "Open the shop with the 🛍 Open Shop button in the bot chat, then try again." });
+        return res.status(400).json({ error: "Please enter your Telegram @username so we can contact you about your order.", needsHandle: true });
       }
 
       // Everything below up to saveOrder() is synchronous on purpose: no other
@@ -5510,7 +5536,8 @@ app.post(
         telegramUsernameTyped: handleTyped,
         // Only a verified Telegram ID is trusted for credit, referrals and
         // order lookups. An unverified ID is kept for messages only.
-        telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null),
+        telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null) ||
+          (findUserByHandle(resolvedTelegram)?.telegram_id ? String(findUserByHandle(resolvedTelegram).telegram_id) : null),
         telegramIdVerified: Boolean(buyer),
         telegramName: String(body.telegramName || "").trim().slice(0, 120) || null,
         address: String(address).trim().slice(0, 1000),
@@ -5763,6 +5790,7 @@ ${order.reservationExpiresAt}`}`
           network: "ERC-20",
           altPayment: altPaymentAvailable(order),
           altPaymentRequested: Boolean(order.altPaymentRequestedAt),
+          cryptoOnlyDiscountPence: Number(order.storewideDiscountPence || 0),
           address:
             paymentAddressFor(order),
           quote: {
@@ -5807,7 +5835,8 @@ ${order.reservationExpiresAt}`}`
 const ALT_PAYMENT_HOLD_MS = 24 * 60 * 60 * 1000;
 
 function altPaymentAvailable(order) {
-  if (!order) return false;
+  // Only for orders placed from Telegram, where we know who the customer is.
+  if (!order || order.telegramIdVerified === false) return false;
   const telegramId = String(order.telegramId || "");
   const customerId = order.customerId || null;
   if (!telegramId && !customerId) return false;
@@ -5845,6 +5874,25 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
 
   const firstRequest = !order.altPaymentRequestedAt;
   order.altPaymentRequestedAt = order.altPaymentRequestedAt || new Date().toISOString();
+  // The storewide promo is for crypto only: switching takes it off the order.
+  const removedPence = Number(order.storewideDiscountPence || 0);
+  if (removedPence > 0) {
+    order.storewideRemovedPence = removedPence;
+    order.storewideDiscountPence = 0;
+    order.storewideCode = null;
+    order.totalSavingsPence = Math.max(0, Number(order.totalSavingsPence || 0) - removedPence);
+    order.totalPence = Number(order.totalPence || 0) + removedPence;
+    // Adding the discount back can take the goods over the free-delivery line.
+    const goodsPence = order.totalPence - Number(order.shippingPence || 0) + Number(order.storeCreditPence || 0);
+    if (Number(order.shippingPence || 0) > 0 && shippingFor(goodsPence) === 0) {
+      order.totalPence -= Number(order.shippingPence || 0) - Number(order.shippingCoveredByCreditPence || 0);
+      order.shippingPence = 0;
+      order.shippingCoveredByCreditPence = 0;
+    }
+    try { order.quotedUsdt = await getUsdtQuote(order.totalPence); } catch {}
+    if (!Array.isArray(order.adminNotes)) order.adminNotes = [];
+    order.adminNotes.push({ text: `Switched to bank / PayPal: storewide discount ${money(removedPence)} removed`, at: new Date().toISOString() });
+  }
   // Bank and PayPal take longer than crypto, so hold the stock for 24 hours.
   if (order.stockReserved) {
     order.reservationExpiresAt = new Date(Date.now() + ALT_PAYMENT_HOLD_MS).toISOString();
@@ -5854,13 +5902,13 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
   if (firstRequest) {
     const who = order.telegramUsername ? `@${normaliseUsername(order.telegramUsername)}` : (order.telegramId ? `ID ${order.telegramId}` : "no Telegram");
     notifyAdmins(
-      `🏦 BANK / PAYPAL REQUEST\n\nOrder #${order.orderId}\n${order.customerName || ""}\n${who}\nAmount: ${money(order.totalPence)}\n\nThey've been told to message an admin for the details. Stock is held for 24 hours. Tap Mark paid once the money arrives.`,
+      `🏦 BANK / PAYPAL REQUEST\n\nOrder #${order.orderId}\n${order.customerName || ""}\n${who}\nAmount: ${money(order.totalPence)}${removedPence > 0 ? ` (storewide discount of ${money(removedPence)} removed, crypto only)` : ""}\n\nThey've been told to message an admin for the details. Stock is held for 24 hours. Tap Mark paid once the money arrives.`,
       { reply_markup: { inline_keyboard: [[{ text: "✅ Mark paid", callback_data: `admin_paid_${order.orderId}` }]] } }
     ).catch(() => {});
     if (order.telegramId) {
       safeSendMessage(
         order.telegramId,
-        `🏦 Pay by bank or PayPal\n\nOrder #${order.orderId}: ${money(order.totalPence)}\n\nMessage one of our admins for the bank or PayPal details, and put #${order.orderId} as the reference. Your order is held for 24 hours.`,
+        `🏦 Pay by bank or PayPal\n\nOrder #${order.orderId}: ${money(order.totalPence)}${removedPence > 0 ? `\n(The storewide discount is for crypto only, so ${money(removedPence)} has been added back.)` : ""}\n\nMessage one of our admins for the bank or PayPal details, and put #${order.orderId} as the reference. Your order is held for 24 hours.`,
         supportTelegramIds.length
           ? { reply_markup: { inline_keyboard: [[{ text: "💬 Message an admin", callback_data: "support" }]] } }
           : undefined
@@ -5868,7 +5916,13 @@ app.post("/api/orders/:id/alt-payment", async (req, res) => {
     }
   }
 
-  res.json({ ok: true, reservationExpiresAt: order.reservationExpiresAt || null });
+  res.json({
+    ok: true,
+    reservationExpiresAt: order.reservationExpiresAt || null,
+    totalPence: order.totalPence,
+    quotedUsdt: order.quotedUsdt,
+    storewideRemovedPence: Number(order.storewideRemovedPence || 0)
+  });
 });
 
 /* =========================================================
@@ -5949,6 +6003,7 @@ app.get(
         network: "ERC-20",
         altPayment: altPaymentAvailable(order),
         altPaymentRequested: Boolean(order.altPaymentRequestedAt),
+        cryptoOnlyDiscountPence: Number(order.storewideDiscountPence || 0),
         address: paymentAddressFor(order),
         quote: { USDT: order.quotedUsdt || "QUOTE_PENDING" },
         instructions: receivingAddress
@@ -11595,7 +11650,7 @@ Where is my order
 Tap My Orders. It shows waiting, paid, or sent, and the tracking when it has one.
 
 Info
-Minimum basket £50 before discount. Delivery £5.
+Minimum basket £25 after discounts. Delivery £5, free on orders of £120 or more.
 
 Need something else? Tap Message support.`, {
           reply_markup: { inline_keyboard: [
