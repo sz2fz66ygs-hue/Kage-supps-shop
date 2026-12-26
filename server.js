@@ -5493,9 +5493,21 @@ app.post(
         }
         handleTyped = true;
       }
+      // Opened in a normal browser (not from the bot): the customer must type
+      // their @username. It's used to contact them only; store credit and
+      // anything tied to their account still need the shop opened from Telegram.
+      if (!buyer) {
+        if (!typedHandle) {
+          return res.status(400).json({ error: "Please enter your Telegram @username so we can contact you about your order.", needsHandle: true });
+        }
+        if (!/^[a-z][a-z0-9_]{4,31}$/i.test(typedHandle)) {
+          return res.status(400).json({ error: "That doesn't look like a Telegram username. It's 5–32 letters, numbers or _, e.g. @kevbrown.", needsHandle: true });
+        }
+        handleTyped = true;
+      }
       const resolvedTelegram = typedHandle || buyer?.username || "";
       if (!resolvedTelegram) {
-        return res.status(400).json({ error: "Open the shop with the 🛍 Open Shop button in the bot chat, then try again." });
+        return res.status(400).json({ error: "Please enter your Telegram @username so we can contact you about your order.", needsHandle: true });
       }
 
       // Everything below up to saveOrder() is synchronous on purpose: no other
@@ -5524,7 +5536,8 @@ app.post(
         telegramUsernameTyped: handleTyped,
         // Only a verified Telegram ID is trusted for credit, referrals and
         // order lookups. An unverified ID is kept for messages only.
-        telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null),
+        telegramId: buyer?.id || (body.telegramId ? String(body.telegramId).replace(/\D/g, "").slice(0, 20) || null : null) ||
+          (findUserByHandle(resolvedTelegram)?.telegram_id ? String(findUserByHandle(resolvedTelegram).telegram_id) : null),
         telegramIdVerified: Boolean(buyer),
         telegramName: String(body.telegramName || "").trim().slice(0, 120) || null,
         address: String(address).trim().slice(0, 1000),
@@ -5822,7 +5835,8 @@ ${order.reservationExpiresAt}`}`
 const ALT_PAYMENT_HOLD_MS = 24 * 60 * 60 * 1000;
 
 function altPaymentAvailable(order) {
-  if (!order) return false;
+  // Only for orders placed from Telegram, where we know who the customer is.
+  if (!order || order.telegramIdVerified === false) return false;
   const telegramId = String(order.telegramId || "");
   const customerId = order.customerId || null;
   if (!telegramId && !customerId) return false;

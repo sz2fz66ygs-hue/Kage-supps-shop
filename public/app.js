@@ -2334,6 +2334,15 @@ async function submitOrder() {
   // Telegram normally gives us the @username. If it doesn't, the customer
   // types it so we can contact them and add tracking.
   let telegramUsername = identity.username || "";
+  // Opened in a normal browser: the @username must be typed.
+  if (!identity.id) {
+    telegramUsername = typedClean;
+    if (!/^[a-z][a-z0-9_]{4,31}$/i.test(telegramUsername)) {
+      setStatus(telegramUsername ? "That doesn't look like a Telegram username. It's 5–32 letters, numbers or _, e.g. @kevbrown." : BROWSER_USERNAME_TEXT, "error");
+      document.getElementById("telegramHandle")?.focus();
+      return;
+    }
+  }
   if (!telegramUsername && identity.id) {
     telegramUsername = typedClean;
     if (!telegramUsername) {
@@ -3535,11 +3544,33 @@ loadProducts();
 loadPersonalCredit();
 const NEEDS_USERNAME_TEXT = "Please enter your Telegram @username so we can contact you about your order and add your tracking. Don't have one? In Telegram open Settings → Username to set one.";
 
+const BROWSER_USERNAME_TEXT = "Enter your Telegram @username. We'll contact you there about your order and tracking, so press Start in our Telegram bot if you haven't already.";
+
 function fillTelegram() {
   const el = document.getElementById("telegramHandle");
   const note = document.getElementById("telegramNote");
   const nameEl = document.getElementById("name");
   const id = getTelegramIdentity();
+  if (el && !id.id) {
+    // Opened in a normal browser, not from the bot.
+    if (!el.dataset.typed) {
+      el.dataset.typed = "1";
+      el.readOnly = false;
+      el.disabled = false;
+      el.style.background = "";
+      el.style.pointerEvents = "";
+      el.placeholder = "@yourusername";
+      try { el.value = localStorage.getItem("kage-browser-handle") || ""; } catch {}
+      el.addEventListener("change", () => {
+        try { localStorage.setItem("kage-browser-handle", el.value.trim()); } catch {}
+      });
+    }
+    if (note) {
+      note.textContent = BROWSER_USERNAME_TEXT;
+      note.style.color = "#6f6a62";
+    }
+    return;
+  }
   if (el && id.id && !id.username) {
     // Telegram didn't send a username: let them type it (for contact only).
     if (!el.dataset.typed) {
